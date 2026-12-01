@@ -1,4 +1,4 @@
-import type { Attention, EventOut, Progress, RunOut, Todo } from "./api/types";
+import type { Attention, Column, EventOut, Progress, RunOut, Todo } from "./api/types";
 
 export function elapsed(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "";
@@ -58,6 +58,10 @@ export function isRunning(p: Progress): boolean {
 
 // An agent step in the scheduler's queue: the operator may start it now (POST /items/{id}/run-now).
 export const canRunNow = (p: Progress): boolean => p.kind === "agent" && !!p.queued && !p.task_id;
+
+// What a person may do with a story, by the column it is in; the server enforces the same.
+export const canCancel = (col: Column): boolean => col === "backlog" || col === "working" || col === "needs_human";
+export const canDelete = (col: Column): boolean => col === "backlog" || col === "failed";
 
 // 1536 -> "1.5 KB"; the size of a workspace on disk.
 export function formatBytes(n: number): string {

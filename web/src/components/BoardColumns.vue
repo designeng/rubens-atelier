@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { Column } from "../api/types";
+import type { Column, ItemOut } from "../api/types";
 import { canShowMoreDone, useBoardStore } from "../composables/useBoard";
 import { NARROW, useMedia } from "../media";
+import CardMenu from "./CardMenu.vue";
 import ItemCard from "./ItemCard.vue";
 import Icon from "./ui/Icon.vue";
 
@@ -59,6 +60,7 @@ const visible = computed(() => (narrow.value ? COLS.filter((c) => c.col === acti
 const DROPS: Record<string, (id: string) => Promise<void>> = {
   "failed>backlog": (id) => b.reopenItem(id),
   "backlog>working": (id) => b.startItem(id),
+  "backlog>failed": (id) => b.cancelItem(id),
   "working>failed": (id) => b.cancelItem(id),
   "needs_human>failed": (id) => b.cancelItem(id),
 };
@@ -90,6 +92,17 @@ function drop(e: DragEvent, to: Column): void {
   DROPS[`${from}>${to}`](id);
 }
 const open = (id: string) => b.openItem(id).catch(b.fail);
+
+// Right click (or the Menu key) on a card: the story's actions without opening it.
+const menu = ref<{ item: ItemOut; col: Column; x: number; y: number } | null>(null);
+function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
+  if ((e.target as Element).closest("a")) return; // the PR link keeps the browser's own menu
+  e.preventDefault();
+  // From the keyboard there is no pointer position: use the card's corner.
+  const r = (e.currentTarget as Element).getBoundingClientRect();
+  const keyboard = !e.clientX && !e.clientY;
+  menu.value = { item, col, x: keyboard ? r.left : e.clientX, y: keyboard ? r.top : e.clientY };
+}
 </script>
 
 <template>
@@ -162,6 +175,7 @@ const open = (id: string) => b.openItem(id).catch(b.fail);
                 @open="open(i.id)"
                 @dragstart="dragStart($event, i.id, c.col)"
                 @dragend="dragEnd"
+                @contextmenu="openMenu($event, i, c.col)"
               />
               <p v-if="!b.board.value[c.col].length" class="col-empty">{{ c.empty }}</p>
               <button
@@ -180,6 +194,7 @@ const open = (id: string) => b.openItem(id).catch(b.fail);
         </section>
       </div>
     </template>
+    <CardMenu v-if="menu" :key="`${menu.item.id}:${menu.x}:${menu.y}`" v-bind="menu" @close="menu = null" />
   </main>
 </template>
 

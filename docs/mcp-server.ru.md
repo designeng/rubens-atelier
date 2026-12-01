@@ -82,7 +82,7 @@ R — только чтение, W — меняет состояние, D — н
 | `create_plan` | W | `POST /projects/{slug}/plan` | Эпик (необязательно) и его истории одним вызовом, всё или ничего. У каждой истории свой `key`, в `blocked_by` — ключи историй плана или id существующих. Истории без `parent_id` попадают в эпик. С `auto_start` цепочка идёт сама |
 | `update_item` | W | `PATCH /items/{id}` | Переданные поля меняются (включая `auto_start`); `clear` (`model`, `lean_context`, `budget_usd`) возвращает к умолчанию. Пустой вызов — ошибка «nothing to change» |
 | `item_action` | W | `POST /items/{id}/{action}` | `start`, `run-now`, `cancel`, `reopen`, `open-pr` |
-| `delete_item` | D | `DELETE /items/{id}` | Удаляет упавшую или отменённую историю со всей историей |
+| `delete_item` | D | `DELETE /items/{id}` | Удаляет историю из backlog, упавшую или отменённую, со всей историей |
 | `comment_item` | W | `POST /items/{id}/comments` | Комментарий к агентскому шагу: прогон доходит до конца, затем та же роль возобновляет сессию и получает комментарий до перехода дальше. Дополнительный прогон идёт в бюджет, но не в `max_visits` |
 | `answer_request` | W | `POST /requests/{id}/answer` | `option` из списка запроса и `comment`, который станет артефактом для следующего агента |
 | `get_item_git` | R | `GET /items/{id}/git` | `git status`, коммиты и изменённые файлы относительно базовой ветки; `diff=true` — полный diff |

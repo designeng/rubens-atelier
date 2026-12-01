@@ -361,7 +361,7 @@ async def comment_item(item_id: str, body: str) -> dict:
 
 @mcp.tool(annotations=DESTRUCTIVE)
 async def delete_item(item_id: str) -> str:
-    """Delete a failed or cancelled story with its whole history. Cannot be undone."""
+    """Delete a backlog, failed or cancelled story with its whole history. Cannot be undone."""
     await _call("DELETE", f"/items/{item_id}")
     return f"deleted {item_id}"
 

@@ -666,7 +666,7 @@ async def test_delete_removes_a_cancelled_item_with_its_history(make_factory):
     await f.engine.start(item_id)
     await f.drain()
     await f.open_request(item_id)
-    with pytest.raises(EngineError, match="only failed or cancelled"):
+    with pytest.raises(EngineError, match="only backlog, failed or cancelled"):
         await f.engine.delete(item_id)
     async with f.db.session() as s:
         run = (await s.scalars(select(Run).where(Run.item_id == item_id))).first()
@@ -684,6 +684,14 @@ async def test_delete_removes_a_cancelled_item_with_its_history(make_factory):
         assert (await s.get(WorkItem, child_id)).parent_id is None
     with pytest.raises(EngineError, match="not found"):
         await f.engine.delete(item_id)
+
+
+async def test_delete_removes_a_backlog_item(make_factory):
+    f = make_factory(ScriptedRunner())
+    item_id = await f.new_item()
+    await f.engine.delete(item_id)
+    async with f.db.session() as s:
+        assert await s.get(WorkItem, item_id) is None
 
 
 async def test_start_twice_and_bad_answers(make_factory):
