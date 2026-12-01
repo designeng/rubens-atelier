@@ -201,13 +201,23 @@ class Engine:
         return True
 
     async def delete(self, item_id: str) -> None:
-        """Remove a failed or cancelled item with its runs, artifacts, requests and events.
+        """Remove a backlog, failed or cancelled item with its runs, artifacts, requests and events.
         Child stories lose their parent link, notes it proposed stay. The branch, workspace and issue are kept."""
         async with self.db.session() as s:
             item = await _get(s, item_id)
             wf = self.workflow(item.workflow)
-            if item.state is None or wf.states[item.state].terminal not in ("failed", "cancelled"):
-                raise EngineError(f"only failed or cancelled items can be deleted (state {item.state!r})")
+            if item.state is not None and wf.states[item.state].terminal not in ("failed", "cancelled"):
+                raise EngineError(f"only backlog, failed or cancelled items can be deleted (state {item.state!r})")
+            # Claim the version first: a backlog item may be starting right now (by hand or by auto_start).
+            res = await s.execute(
+                update(WorkItem)
+                .where(WorkItem.id == item.id, WorkItem.version == item.version)
+                .values(version=item.version + 1)
+                .execution_options(synchronize_session=False)
+            )
+            if res.rowcount != 1:
+                await s.rollback()
+                raise EngineError("item changed while being deleted, try again")
             run_ids = select(Run.id).where(Run.item_id == item_id)
             await s.execute(delete(TaskTranscript).where(TaskTranscript.run_id.in_(run_ids)))
             for model in (Artifact, HumanRequest, ItemEvent, Run):

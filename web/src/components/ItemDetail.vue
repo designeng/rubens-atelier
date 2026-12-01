@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { ArtifactOut } from "../api/types";
 import { useBoardStore, type ItemTab } from "../composables/useBoard";
-import { rerunReasons } from "../format";
+import { canCancel, canDelete, rerunReasons } from "../format";
 import { urgencyLabel } from "../urgency";
 import ItemArtifacts from "./item/ItemArtifacts.vue";
 import ItemDecision from "./item/ItemDecision.vue";
@@ -67,10 +67,6 @@ watch(
 const reruns = computed(() => rerunReasons(it.value?.runs ?? [], it.value?.events ?? []));
 const toggleSession = (taskId: string) => (sessionTask.value = sessionTask.value === taskId ? null : taskId);
 
-function confirmDelete(id: string, title: string): void {
-  if (window.confirm(`Delete “${title}”? This can't be undone.`)) void b.deleteItem(id);
-}
-
 // Publishing needs a branch and a story in progress (the server answers 409 otherwise).
 const publishable = computed(() => !!it.value?.branch && it.value.state !== null && editable.value);
 function confirmOpenPr(id: string): void {
@@ -79,8 +75,9 @@ function confirmOpenPr(id: string): void {
 }
 
 const reopenable = computed(() => it.value?.column === "failed");
-const cancellable = computed(() => it.value?.column === "working" || it.value?.column === "needs_human");
-const hasMenu = computed(() => (editable.value && !editing.value) || publishable.value || cancellable.value || reopenable.value);
+const cancellable = computed(() => !!it.value && canCancel(it.value.column));
+const deletable = computed(() => !!it.value && canDelete(it.value.column));
+const hasMenu = computed(() => (editable.value && !editing.value) || publishable.value || cancellable.value || deletable.value);
 
 // One request at a time per story action, so a double click doesn't send it twice.
 const busy = ref(false);
@@ -161,13 +158,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
           <button v-if="publishable" type="button" class="menu-item" role="menuitem" @click="confirmOpenPr(it.id)">
             <Icon name="pr" /> Open PR now…
           </button>
-          <template v-if="cancellable || reopenable">
+          <template v-if="cancellable || deletable">
             <div class="menu-sep" role="separator"></div>
             <button v-if="cancellable" type="button" class="menu-item danger" role="menuitem" @click="run(() => b.cancelItem(it!.id))">
               <Icon name="stop" /> Cancel story
-              <span class="hint">stops the agent</span>
+              <span v-if="it.column !== 'backlog'" class="hint">stops the agent</span>
             </button>
-            <button v-if="reopenable" type="button" class="menu-item danger" role="menuitem" @click="confirmDelete(it.id, it.title)">
+            <button v-if="deletable" type="button" class="menu-item danger" role="menuitem" @click="run(() => b.deleteItem(it!.id, it!.title))">
               <Icon name="trash" /> Delete…
             </button>
           </template>

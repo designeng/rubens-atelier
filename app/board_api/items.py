@@ -194,7 +194,7 @@ async def reopen_item(item_id: str, db: Db, engine: Eng) -> ItemOut:
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_item(item_id: str, engine: Eng) -> Response:
-    """Delete a failed or cancelled story with its history. The confirmation is the client's."""
+    """Delete a backlog, failed or cancelled story with its history. The confirmation is the client's."""
     try:
         await engine.delete(item_id)
     except EngineError as e:

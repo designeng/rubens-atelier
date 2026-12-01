@@ -248,12 +248,14 @@ export function useBoard() {
         return false;
       },
     );
-  const deleteItem = (id: string) =>
-    act(
+  const deleteItem = (id: string, title: string): Promise<void> => {
+    if (!window.confirm(`Delete “${title}”? This can't be undone.`)) return Promise.resolve();
+    return act(
       api.deleteItem(id).then(() => {
         if (openItemId.value === id) closeItem();
       }),
     );
+  };
   const runItemNow = (id: string) => act(api.runItemNow(id));
   const answer = (requestId: string, option: string, comment: string) =>
     act(api.answerRequest(requestId, option, comment));
