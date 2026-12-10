@@ -42,8 +42,9 @@ How to work here:
 - The current directory is the repository root. Run commands from it: a command that starts
   with `cd` is often refused.
 - Read files with Read (offset/limit for long ones), search with Grep and Glob, change them with
-  Edit and Write. Use Bash only to run programs: tests, linters, builds, git. Don't read or edit
-  files through cat, sed, heredocs or `python -c`.
+  Edit and Write; use Bash to run programs: tests, linters, builds, git. Reading or editing
+  through Bash (cat, sed, heredocs, `python -c`) costs more tokens than those tools, and the
+  sandbox refuses many such commands; each refusal costs a turn.
 - One plain command per Bash call; a pipe into `tail` or `head` is fine. The sandbox refuses
   commands with shell variables, `$(...)`, subshells or `env` prefixes, and chains that mix them.
 - The environment is already set up for the sandbox (UV_CACHE_DIR included): don't change or

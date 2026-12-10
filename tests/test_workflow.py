@@ -68,6 +68,12 @@ def test_verdict_schema():
     assert schema["required"] == ["verdict", "summary"]
 
 
+def test_verdict_schema_without_verdicts_has_no_verdict_field():
+    schema = verdict_schema([], issues={"type": "array"})
+    assert "verdict" not in schema["properties"] and schema["required"] == ["summary"]
+    assert "harness_issues" in schema["properties"]  # optional
+
+
 def test_verdict_schema_requires_files_only_when_asked():
     schema = verdict_schema(["ready"], files={"type": "array"})
     assert schema["required"] == ["verdict", "summary", "files"]
