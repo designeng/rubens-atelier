@@ -141,19 +141,25 @@ class Workflow(BaseModel):
 
 
 def verdict_schema(
-    verdicts: list[str], notes: dict[str, Any] | None = None, files: dict[str, Any] | None = None
+    verdicts: list[str],
+    notes: dict[str, Any] | None = None,
+    files: dict[str, Any] | None = None,
+    issues: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """`notes`: the JSON schema of an optional field for proposing project memory (memory.NOTES_SCHEMA).
-    `files`: the schema of a required field for the plan's files (scope.FILES_SCHEMA)."""
+    """No `verdicts`: the answer has no verdict field (a role whose success is `done`).
+    `notes`: the JSON schema of an optional field for proposing project memory (memory.NOTES_SCHEMA).
+    `files`: the schema of a required field for the plan's files (scope.FILES_SCHEMA).
+    `issues`: the schema of an optional field for reporting harness problems (steps.ISSUES_SCHEMA)."""
     return {
         "type": "object",
         "properties": {
-            "verdict": {"type": "string", "enum": verdicts},
+            **({"verdict": {"type": "string", "enum": verdicts}} if verdicts else {}),
             "summary": {"type": "string", "description": "Markdown: what you found or did and why."},
             **({"files": files} if files else {}),
             **({"notes": notes} if notes else {}),
+            **({"harness_issues": issues} if issues else {}),
         },
-        "required": ["verdict", "summary", *(["files"] if files else [])],
+        "required": [*(["verdict"] if verdicts else []), "summary", *(["files"] if files else [])],
         "additionalProperties": False,
     }
 

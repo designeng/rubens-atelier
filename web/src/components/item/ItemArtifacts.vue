@@ -8,7 +8,7 @@ defineProps<{ artifacts: ArtifactOut[] }>();
 <template>
   <section class="section">
     <div class="section-title">Artifacts</div>
-    <details v-for="a in artifacts" :key="a.id" class="artifact" :open="a.name === 'error'">
+    <details v-for="a in artifacts" :key="a.id" class="artifact" :open="a.name === 'error' || a.name === 'harness_issues'">
       <summary :class="{ err: a.name === 'error' }">{{ a.name.startsWith("human:comment:") ? "comment" : a.name }}</summary>
       <pre :class="{ error: a.name === 'error' }">{{ a.content }}</pre>
     </details>

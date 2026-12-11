@@ -17,6 +17,11 @@ transcript `Run.task_id` points to survives Redis's result TTL.
 
 A fresh session's prompt carries the project's approved notes, and a role with a structured
 answer may propose new ones for a person to review (see `memory`).
+
+Every agent is told its run's limits (turns, and money where it is priced) and what happens
+when they run out, so it can pace the work. Its answer may report problems with the harness
+itself (a missing tool or file, a refused credential); they are kept as the `harness_issues`
+artifact for a person and left out of later agents' prompts.
 """
 
 import logging
@@ -24,6 +29,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 from string import Template
+from typing import Any
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -49,6 +55,18 @@ ARTIFACT_LIMIT = 12_000
 DIFF_LIMIT = 40_000  # about 10k tokens; a larger change is read file by file
 RATE_LIMITED = "rate_limited"  # internal: retry the step later, don't advance
 RESTART = "restart"  # internal: the worker died mid-run; run the step again, resuming its session
+HARNESS_ISSUES = "harness_issues"  # artifact for a person; never put into an agent's prompt
+
+ISSUES_SCHEMA: dict[str, Any] = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "Usually empty. Problems with the environment you were given rather than with the task: "
+        "a tool, file or dependency that should be there and isn't, a credential that is refused, "
+        "a command that fails for reasons outside the code. One line each. Limits you were told "
+        "about (no shell, read-only, no network) are not problems."
+    ),
+}
 
 CONTINUE = """Your previous run on this task was interrupted: the worker running it stopped.
 Pick up where you left off. Check the workspace first (`git status`, `git log`): your last
@@ -263,17 +281,20 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             elif follow_up and session:
                 prompt = FOLLOW_UP + "".join(f"\n<comment>\n{c.content}\n</comment>\n" for c in comments)
             else:
-                prompt = await build_prompt(engine, item, project, st, since=previous if session else None)
+                limits = limits_note(st, item.state, settings.default_max_turns, cap if reports_cost(model) else None)
+                since = previous if session else None
+                prompt = await build_prompt(engine, item, project, st, since=since, limits=limits)
             wants_files = st.scope and project.scope_check
             spec = TaskCreate(
                 prompt=prompt,
                 workspace_key=item.id,
                 resume_session=interrupted or session,
                 verify_command=project.verify_command if st.verify else None,
-                output_schema=(
-                    verdict_schema(st.verdicts, memory.NOTES_SCHEMA, scope.FILES_SCHEMA if wants_files else None)
-                    if st.verdicts
-                    else None
+                output_schema=verdict_schema(
+                    st.verdicts,
+                    memory.NOTES_SCHEMA if st.verdicts else None,
+                    scope.FILES_SCHEMA if wants_files else None,
+                    ISSUES_SCHEMA,
                 ),
                 model=model,
                 effort=st.effort,
@@ -375,6 +396,9 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
         s.add(Artifact(item_id=item.id, run_id=run.id, name="error" if failed else st.agent, content=content))
         if info.status == TaskStatus.succeeded:
             await memory.propose(s, project.id, item.id, st.agent, out.get("notes"))
+            if issues := harness_issues(out.get("harness_issues")):
+                log.warning("item %s: %s reports harness problems: %s", item.id, st.agent, issues)
+                s.add(Artifact(item_id=item.id, run_id=run.id, name=HARNESS_ISSUES, content=f"{st.agent}:\n{issues}"))
             if st.scope:
                 planned = scope.clean(out.get("files"))
                 await s.execute(update(WorkItem).where(WorkItem.id == item.id).values(planned_files=planned))
@@ -423,10 +447,36 @@ async def _action(item, project, st: State, cwd, engine, gh) -> str:
     return verdict if verdict in (st.verdicts or [DONE]) else ERROR
 
 
-async def build_prompt(engine: Engine, item: WorkItem, project: Project, st: State, since: Run | None = None) -> str:
+def harness_issues(issues: Any) -> str:
+    """The reported problems as a Markdown list; empty when there are none."""
+    if not isinstance(issues, list):
+        return ""
+    lines = [i.strip()[:500] for i in issues if isinstance(i, str) and i.strip()][:10]
+    return "\n".join(f"- {line}" for line in lines)
+
+
+def limits_note(st: State, state: str, max_turns: int, budget_usd: float | None) -> str:
+    """The run's limits as the agent should see them. `budget_usd`: None when the model's cost
+    isn't known, so no money limit is kept."""
+    money = f" and ${budget_usd:.2f}" if budget_usd is not None else ""
+    if st.next.get(FailureReason.turn_limit.value) == state:
+        turns = "If the turns run out, the harness continues this session in a new run: nothing is lost."
+    else:
+        turns = "If the turns run out, the run fails and a person takes over."
+    spent = " Running out of money stops the run for a person to decide." if money else ""
+    return (
+        f"\nLimits of this run: up to {max_turns} turns{money}. {turns}{spent} "
+        "Use what the work needs: finishing early is not a goal in itself.\n"
+    )
+
+
+async def build_prompt(
+    engine: Engine, item: WorkItem, project: Project, st: State, since: Run | None = None, limits: str = ""
+) -> str:
     """`since` is the role's previous run when its session is resumed: the session already holds
     what came before it, so only the artifacts produced after it are added (its own result is
-    left out, its error kept: the session never saw why the harness stopped it)."""
+    left out, its error kept: the session never saw why the harness stopped it).
+    `limits`: the run's limits (`limits_note`), put after the instructions."""
     fields = dict(
         kind=item.kind,
         title=item.title,
@@ -436,14 +486,14 @@ async def build_prompt(engine: Engine, item: WorkItem, project: Project, st: Sta
         base=item.base_branch,
     )
     if since:  # the session has read the role's instructions, the memory and the task already
-        prompt = Template(RESUMED).safe_substitute(fields, role=st.agent) + UNTRUSTED
+        prompt = Template(RESUMED).safe_substitute(fields, role=st.agent) + limits + UNTRUSTED
     else:
         template = (settings.prompts_dir / f"{st.agent}.md").read_text()
-        prompt = Template(template).safe_substitute(fields)
+        prompt = Template(template).safe_substitute(fields) + limits
         async with engine.db.session() as s:
             prompt += await memory.render(s, project.id)
         prompt += UNTRUSTED + Template(TASK).safe_substitute(fields)
-    rows = (await latest_artifact_rows(engine, item.id)).values()
+    rows = [a for a in (await latest_artifact_rows(engine, item.id)).values() if a.name != HARNESS_ISSUES]
     if since:
         rows = [
             a

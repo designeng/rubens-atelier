@@ -353,6 +353,45 @@ async def test_a_small_implementer_session_is_resumed(make_factory, monkeypatch)
     assert f.runner.of("implement")[1]["resume"] == "implement-0"
 
 
+async def test_agents_see_their_limits_and_report_harness_issues(make_factory):
+    class ReportingRunner(ScriptedRunner):
+        async def __call__(self, spec, *, cwd, resume, emit):
+            out = await super().__call__(spec, cwd=cwd, resume=resume, emit=emit)
+            if spec.metadata["state"] == "implement" and out.structured_output is None:
+                out.structured_output = {
+                    "summary": out.result, "harness_issues": ["  gh token refused when fetching  ", "", 7],
+                }
+            return out
+
+    f = make_factory(ReportingRunner())
+    item_id = await f.new_item()
+    await f.engine.start(item_id)
+    await f.drain()
+
+    (plan,), (impl,), (review,) = f.runner.of("plan"), f.runner.of("implement"), f.runner.of("review")
+    turns = f"up to {settings.default_max_turns} turns and ${settings.default_max_budget_usd:.2f}"
+    assert turns in impl["prompt"] and "continues this session in a new run" in impl["prompt"]
+    assert turns in review["prompt"] and "the run fails and a person takes over" in review["prompt"]
+    # Every agent may report harness problems; only verdict roles propose notes.
+    assert "harness_issues" in impl["spec"].output_schema["properties"]
+    assert "verdict" not in impl["spec"].output_schema["properties"]
+    assert "notes" not in impl["spec"].output_schema["properties"]
+    assert "harness_issues" in plan["spec"].output_schema["properties"]
+    # The issue is kept for a person, not shown to the reviewer.
+    assert "gh token refused" not in review["prompt"] and '<artifact name="implementer">' in review["prompt"]
+    async with f.db.session() as s:
+        issues = list(await s.scalars(select(Artifact).where(Artifact.name == steps.HARNESS_ISSUES)))
+        implementer = await s.scalar(select(Artifact).where(Artifact.name == "implementer"))
+    assert [a.content for a in issues] == ["implementer:\n- gh token refused when fetching"]
+    assert implementer.content == "Implemented greeting (call 0)."
+
+
+def test_limits_note_omits_money_that_is_not_kept():
+    st = load_workflows(settings.workflows_dir)["story"].states["plan"]
+    note = steps.limits_note(st, "plan", 30, None)
+    assert "up to 30 turns." in note and "$" not in note and "money" not in note
+
+
 async def test_project_memory_reaches_fresh_prompts_and_agents_propose_notes(make_factory):
     class NotingRunner(ScriptedRunner):
         async def __call__(self, spec, *, cwd, resume, emit):
