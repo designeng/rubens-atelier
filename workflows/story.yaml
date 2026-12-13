@@ -2,6 +2,7 @@ name: story
 description: >-
   Plan one story, implement it, merge in the latest base branch, have it reviewed in a fresh
   session, open a PR, pass CI, then merge it (project automerge) or wait for a human to.
+  A story that needed corrections on the way leaves lessons for the project's memory.
 initial: plan
 
 states:
@@ -79,7 +80,7 @@ states:
   merge:
     action: merge
     verdicts: [merged, manual]
-    next: {merged: done, manual: awaiting_merge, error: awaiting_merge}
+    next: {merged: reflect, manual: awaiting_merge, error: awaiting_merge}
 
   awaiting_merge:
     human: >-
@@ -89,7 +90,26 @@ states:
     # when GitHub reports conflicts on a project with automerge on.
     watch: merge
     options: [merged, update, rework, abandon]
-    next: {merged: done, update: sync_base, rework: implement, abandon: cancelled}
+    next: {merged: reflect, update: sync_base, rework: implement, abandon: cancelled}
+
+  # The PR is merged. If the story was corrected on the way (sent back by the reviewer, by CI or by
+  # a person), the corrections go into the `reflect` artifact and the reflector proposes notes from
+  # them for a person to approve; a story that went straight through is done at once. Nothing here
+  # can undo the merge, so every outcome, failures included, ends in `done`.
+  reflect:
+    action: reflect
+    verdicts: [done, corrected]
+    next: {done: done, corrected: lessons, error: done}
+
+  lessons:
+    agent: reflector
+    model: claude-haiku-5-5  # reads text and writes a few notes: the cheapest model will do
+    effort: low
+    disallowed_tools: [Write, Edit, Bash]  # Read and Grep, to check what the repo already says
+    notes: true
+    max_visits: 1
+    on_exhausted: done
+    next: {done: done, error: done}
 
   needs_human:
     human: The workflow is stuck (see the latest artifacts). Retry or replan with a comment, or abandon.

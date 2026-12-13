@@ -25,7 +25,7 @@ from .config import settings
 INSTRUCTIONS = """\
 Manage a software factory where Claude Code agents work on stories: plan, implement, review,
 open a PR, pass CI, merge. A project is a GitHub repo; its stories move through a workflow
-(states plan → implement → sync_base → review → publish → ci → merge → awaiting_merge).
+(states plan → implement → sync_base → review → publish → ci → merge → awaiting_merge → reflect).
 Start with list_projects, then get_board. Stories waiting for a person show up in get_inbox;
 answer them with answer_request using one of the request's options. To follow stories as they
 progress, call wait_for with get_board's `events_cursor` rather than polling the board.

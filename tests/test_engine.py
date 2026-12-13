@@ -133,9 +133,10 @@ class ScriptedRunner:
     """Planner and reviewer return the next verdict from `plans` / `reviews` (the last one
     repeats); implementer commits a file. Sessions and summaries are numbered per state."""
 
-    def __init__(self, reviews=("approved",), implement_ok=True, plans=("ready",)):
+    def __init__(self, reviews=("approved",), implement_ok=True, plans=("ready",), lessons=()):
         self.verdicts = {"plan": list(plans), "review": list(reviews)}
         self.implement_ok = implement_ok
+        self.lessons = list(lessons)  # notes the reflector proposes
         self.calls: list[dict] = []
 
     def of(self, state: str) -> list[dict]:
@@ -154,6 +155,9 @@ class ScriptedRunner:
             git(cwd, "add", ".")
             git(cwd, "commit", "-m", f"greeting {n}")
             return AgentOutcome(session, f"Implemented greeting (call {n}).", False, cost_usd=1.0)
+        if role == "lessons":
+            output = {"summary": f"Lessons {n}", "notes": self.lessons}
+            return AgentOutcome(session, "ignored", False, cost_usd=0.01, structured_output=output)
         queue = self.verdicts[role]
         verdict = queue.pop(0) if len(queue) > 1 else queue[0]
         return AgentOutcome(
@@ -265,9 +269,13 @@ async def test_story_happy_path(make_factory, origin):
     req = await f.open_request(item_id)
     assert req.options == ["merged", "update", "rework", "abandon"]
     assert await f.engine.answer(req.id, "merged")
-    assert (await f.item(item_id)).state == "done"
+    assert (await f.item(item_id)).state == "reflect"
+    await f.drain()
+    # It went straight through: nothing to learn from, so no reflector runs.
+    assert (await f.path(item_id))[-2:] == ["reflect", "done"]
     async with f.db.session() as s:
         runs = (await s.scalars(select(Run).where(Run.item_id == item_id).order_by(Run.created_at))).all()
+        assert await s.scalar(select(Artifact).where(Artifact.name == "reflect")) is None
     assert [(r.state, r.verdict, r.status) for r in runs] == [
         ("plan", "ready", "succeeded"),
         ("implement", "done", "succeeded"),
@@ -986,8 +994,9 @@ async def test_automerge_sends_a_conflicting_pr_back_to_in_progress(make_factory
 
     await f.drain()
 
-    tail = ["awaiting_merge", "sync_base", "resolve_conflicts", "sync_base", "review", "publish", "ci", "merge", "done"]
-    assert (await f.path(item_id))[-9:] == tail
+    tail = ["awaiting_merge", "sync_base", "resolve_conflicts", "sync_base", "review", "publish", "ci", "merge"]
+    # A merge conflict is nobody's mistake: no lessons to look for.
+    assert (await f.path(item_id))[-10:] == [*tail, "reflect", "done"]
     assert f.runner.of("resolve_conflicts")[0]["resume"] == "implement-0"
     assert len(f.gh.merges) == 2
 
@@ -1164,7 +1173,9 @@ async def test_automerge_merges_the_reviewed_green_pr(make_factory, origin):
     assert await f.engine.start(item_id)
     await f.drain()
 
-    assert await f.path(item_id) == ["plan", "implement", "sync_base", "review", "publish", "ci", "merge", "done"]
+    assert await f.path(item_id) == [
+        "plan", "implement", "sync_base", "review", "publish", "ci", "merge", "reflect", "done"
+    ]
     item = await f.item(item_id)
     assert f.gh.merges == [{"number": 1, "method": "squash", "sha": item.head_sha}]
     assert await f.open_request(item_id) is None
@@ -1500,3 +1511,44 @@ async def test_automerge_without_ci_is_a_project_setting(make_factory, monkeypat
     async with f.db.session() as s:
         report = await s.scalar(select(Artifact.content).where(Artifact.name == "merge"))
     assert ("no CI check reported" in report) is not allowed
+
+
+async def test_a_corrected_story_leaves_lessons_for_a_person_to_review(make_factory):
+    lesson = {"title": "Greetings end with a newline", "content": "Review 0 asked for it.", "tags": ["style"]}
+    f = make_factory(ScriptedRunner(reviews=["changes_requested", "approved"], lessons=[lesson]))
+    item_id = await f.new_item(auto_merge=True)
+    await f.engine.start(item_id)
+    await f.drain()
+
+    assert (await f.path(item_id))[-4:] == ["merge", "reflect", "lessons", "done"]
+    (call,) = f.runner.of("lessons")
+    spec = call["spec"]
+    assert spec.model == "claude-haiku-5-5" and spec.disallowed_tools == ["Write", "Edit", "Bash"]
+    assert spec.output_schema["properties"]["notes"]["maxItems"] == 3
+    assert "verdict" not in spec.output_schema["properties"]
+    # The corrections reach it with what the reviewer said, though a later review approved.
+    digest = call["prompt"].split('<artifact name="reflect">')[1].split("</artifact>")[0]
+    assert "corrected 1 time." in digest
+    assert "review → implement (changes_requested, by worker:w1)" in digest
+    assert "Review 0: changes_requested" in digest
+    assert "You are the reflector" in call["prompt"]
+    async with f.db.session() as s:
+        (note,) = (await s.scalars(select(Note).where(Note.created_by == "agent:reflector"))).all()
+    assert (note.title, note.status, note.source_item_id) == (lesson["title"], "proposed", item_id)
+    assert item_id in f.cleaned  # done like any merged story: the workspace goes
+
+
+async def test_a_failing_reflector_still_ends_the_story_done(make_factory):
+    class BrokenReflector(ScriptedRunner):
+        async def __call__(self, spec, *, cwd, resume, emit):
+            if spec.metadata["state"] == "lessons":
+                return AgentOutcome(None, None, True, error="model unavailable")
+            return await super().__call__(spec, cwd=cwd, resume=resume, emit=emit)
+
+    f = make_factory(BrokenReflector(reviews=["changes_requested", "approved"]))
+    item_id = await f.new_item(auto_merge=True)
+    await f.engine.start(item_id)
+    await f.drain()
+
+    assert (await f.path(item_id))[-3:] == ["reflect", "lessons", "done"]
+    assert await f.engine.is_succeeded(item_id)

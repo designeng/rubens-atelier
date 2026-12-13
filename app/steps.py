@@ -292,7 +292,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
                 verify_command=project.verify_command if st.verify else None,
                 output_schema=verdict_schema(
                     st.verdicts,
-                    memory.NOTES_SCHEMA if st.verdicts else None,
+                    memory.NOTES_SCHEMA if st.proposes_notes else None,
                     scope.FILES_SCHEMA if wants_files else None,
                     ISSUES_SCHEMA,
                 ),
@@ -433,7 +433,16 @@ async def _action(item, project, st: State, cwd, engine, gh) -> str:
         models=await latest_models(engine, item.id),
         arrived_by=event.verdict if event else None,
         reviewed_sha=_reviewed_sha(engine, item, event),
+        workflow=engine.workflow(item.workflow),
     )
+    if st.action == "reflect":  # the only action that reads the whole history
+        async with engine.db.session() as s:
+            ctx.events = list(
+                await s.scalars(select(ItemEvent).where(ItemEvent.item_id == item.id).order_by(ItemEvent.id))
+            )
+            ctx.history = list(
+                await s.scalars(select(Artifact).where(Artifact.item_id == item.id).order_by(Artifact.created_at))
+            )
     verdict = await action(ctx)
     async with engine.db.session() as s:
         await s.execute(

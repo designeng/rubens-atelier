@@ -55,6 +55,8 @@ class State(BaseModel):
     read_only: bool = False
     # agent: the answer also lists the files the plan touches, compared with the diff for `diff` states.
     scope: bool = False
+    # agent: the answer may propose project memory (memory.NOTES_SCHEMA). Default: roles with verdicts.
+    notes: bool | None = None
     # check: give up with `timeout` after this long; `no_checks` if nothing reported within grace.
     timeout_seconds: int = Field(default=3600, ge=1)
     grace_seconds: int = Field(default=300, ge=0)
@@ -67,6 +69,10 @@ class State(BaseModel):
     @property
     def kind(self) -> str:
         return next(k for k in KINDS if getattr(self, k))
+
+    @property
+    def proposes_notes(self) -> bool:
+        return self.notes if self.notes is not None else bool(self.agent and self.verdicts)
 
     @property
     def runs_on_worker(self) -> bool:
@@ -97,6 +103,8 @@ class State(BaseModel):
             raise ValueError("`diff` only applies to agent states")
         if self.read_only and not self.agent:
             raise ValueError("`read_only` only applies to agent states")
+        if self.notes is not None and not self.agent:
+            raise ValueError("`notes` only applies to agent states")
         if self.scope and not (self.agent and self.verdicts):
             raise ValueError("`scope` only applies to agent states with verdicts")
         return self

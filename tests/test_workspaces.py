@@ -38,7 +38,7 @@ def _setup(client):
         "busy": new("working", start=True),
         "human": new("waiting", start=True),
     }
-    walk(ids["finished"], "ready", "done", "done", "approved", "done", "passed", "merged")
+    walk(ids["finished"], "ready", "done", "done", "approved", "done", "passed", "merged", "done")
     client.post(f"/items/{ids['failed']}/cancel")
     walk(ids["human"], "ready", "done", "done", "approved", "done", "passed", "manual")
     for iid in ids.values():
