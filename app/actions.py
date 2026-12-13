@@ -8,10 +8,10 @@ from pathlib import Path
 
 import httpx
 
-from . import gitops
-from .db import Project, WorkItem
+from . import gitops, reflection
+from .db import Artifact, ItemEvent, Project, WorkItem
 from .github import GitHub
-from .workflow import DONE
+from .workflow import DONE, Workflow
 
 
 @dataclass
@@ -25,6 +25,9 @@ class ActionContext:
     arrived_by: str | None = None  # the verdict that led to this step
     reviewed_sha: str | None = None  # publish exactly this commit
     models: dict[str, str] = field(default_factory=dict)  # model of the latest run per agent role
+    workflow: Workflow | None = None
+    events: list[ItemEvent] = field(default_factory=list)  # the item's history, oldest first
+    history: list[Artifact] = field(default_factory=list)  # every artifact, oldest first
 
 
 Action = Callable[[ActionContext], Awaitable[str]]
@@ -138,4 +141,17 @@ async def merge_pr(ctx: ActionContext) -> str:
     return MERGED
 
 
-ACTIONS: dict[str, Action] = {"open_pr": open_pr, "sync_base": sync_base, "merge": merge_pr}
+async def reflect(ctx: ActionContext) -> str:
+    """Look back at a merged story: if it was corrected on the way (sent back by the reviewer, by CI
+    or by a person), write the corrections up for the reflector (`corrected`); otherwise there is
+    nothing to learn from and it is done. See `reflection`."""
+    if ctx.workflow is None:
+        raise RuntimeError("reflect needs the item's workflow")
+    found = reflection.corrections(ctx.workflow, ctx.events, ctx.history)
+    if not found:
+        return DONE
+    ctx.report = reflection.digest(found)
+    return reflection.CORRECTED
+
+
+ACTIONS: dict[str, Action] = {"open_pr": open_pr, "sync_base": sync_base, "merge": merge_pr, "reflect": reflect}

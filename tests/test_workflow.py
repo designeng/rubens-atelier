@@ -22,7 +22,15 @@ def test_story_workflow_loads_and_routes():
     assert story.decide("awaiting_merge", "update") == "sync_base"
     assert story.decide("review", "changes_requested") == "implement"
     assert story.decide("review", "approved") == "publish"
-    assert story.decide("awaiting_merge", "merged") == "done"
+    assert story.decide("awaiting_merge", "merged") == "reflect"
+    assert story.decide("merge", "merged") == "reflect"
+    assert story.decide("reflect", "done") == "done"
+    assert story.decide("reflect", "corrected") == "lessons"
+    assert story.decide("reflect", "error") == "done"  # the change is merged whatever happens here
+    assert story.decide("lessons", "done") == "done"
+    assert story.decide("lessons", "budget") == "done"
+    assert story.states["lessons"].proposes_notes and not story.states["implement"].proposes_notes
+    assert story.states["review"].proposes_notes
     assert story.cancelled_state == "cancelled"
 
 
@@ -41,6 +49,7 @@ def test_unmapped_verdicts_fall_back_to_error_then_failed():
         ({"a": {"agent": "x", "action": "open_pr"}}, "exactly one"),
         ({"a": {"terminal": "succeeded", "next": {"done": "failed"}}}, "not an outcome"),
         ({"a": {"action": "open_pr", "next": {"turn_limit": "failed"}}}, "not an outcome"),
+        ({"a": {"action": "open_pr", "notes": True}}, "only applies to agent"),
     ],
 )
 def test_invalid_workflows_are_rejected(states, message):

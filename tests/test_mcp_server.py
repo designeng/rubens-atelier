@@ -56,6 +56,8 @@ async def test_story_from_creation_to_inbox_answer(tools, client):
     assert await tools("answer_request", request_id=req["id"], option="merged", comment="thanks") == {
         "advanced": True
     }
+    item = await tools("get_item", item_id=now["id"])  # the worker's reflect step: nothing to learn
+    client.portal.call(app.state.engine.advance, now["id"], item["version"], "done")
     board = await tools("get_board", project="app", done_limit=5)
     assert [i["title"] for i in board["done"]] == ["Now"] and board["done_total"] == 1
 

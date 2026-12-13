@@ -56,6 +56,10 @@ def test_projects_items_board_and_inbox(client):
     r = client.post(f"/requests/{req['id']}/answer", json={"option": "merged", "comment": "thanks"})
     assert r.json() == {"advanced": True}
     assert client.get("/projects/app/inbox").json() == []
+    # The worker looks back at the merged story: it went straight through, so it is done.
+    item = client.get(f"/items/{started['id']}").json()
+    assert item["state"] == "reflect" and item["column"] == "working"
+    client.portal.call(engine.advance, started["id"], item["version"], "done")
     assert [i["title"] for i in client.get("/projects/app/board").json()["done"]] == ["Now"]
 
     r = client.post(f"/items/{backlog['id']}/cancel")
@@ -479,12 +483,15 @@ def test_terminal(client, monkeypatch):
 
 
 def _finish(client, item_id):
-    """Drive a started story through the workflow to the merge gate, then merge it."""
+    """Drive a started story through the workflow to the merge gate, merge it, and let the
+    worker's reflect step find nothing to learn from."""
     for verdict in ("ready", "done", "done", "approved", "done", "passed", "manual"):
         item = client.get(f"/items/{item_id}").json()
         client.portal.call(app.state.engine.advance, item_id, item["version"], verdict)
     req = client.get(f"/items/{item_id}").json()["open_request"]
     client.post(f"/requests/{req['id']}/answer", json={"option": "merged"})
+    item = client.get(f"/items/{item_id}").json()
+    client.portal.call(app.state.engine.advance, item_id, item["version"], "done")
 
 
 def test_blocked_item_cannot_start_until_blocker_succeeds(client):
