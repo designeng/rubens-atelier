@@ -24,7 +24,9 @@ from .workflow import Workflow
 CORRECTED = "corrected"
 EVIDENCE_LIMIT = 3_000  # per artifact: the gist of a review or a CI log, not all of it
 DIGEST_LIMIT = 11_000  # below steps.ARTIFACT_LIMIT, so the prompt keeps the digest whole
-HIDDEN = {"harness_issues"}  # steps.HARNESS_ISSUES: for a person, never for an agent
+# Artifacts never put into an agent's prompt: steps.HARNESS_ISSUES (for a person) and
+# checks.CI_RERUN (the ci check's own bookkeeping).
+HIDDEN = {"harness_issues", "ci_rerun"}
 
 
 @dataclass

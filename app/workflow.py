@@ -28,7 +28,7 @@ Outcome = Literal["succeeded", "failed", "cancelled"]
 ERROR = "error"
 DONE = "done"
 KINDS = ("agent", "action", "check", "human", "terminal")
-CHECK_OUTCOMES = ["passed", "failed", "no_checks", "timeout"]
+CHECK_OUTCOMES = ["passed", "failed", "preexisting", "no_checks", "timeout"]
 FAILURE_REASONS = [r.value for r in FailureReason]
 
 

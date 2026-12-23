@@ -68,12 +68,20 @@ states:
     action: open_pr
     next: {done: ci, error: needs_human}
 
+  # Failed GitHub Actions jobs are rerun once per commit before the verdict. `preexisting`: whatever
+  # fails here fails on the base branch too, so it is not for the implementer to fix.
   # No CI reported: `merge` leaves the PR to a human unless the project has merge_without_ci on.
   ci:
     check: ci
     timeout_seconds: 3600
     grace_seconds: 300
-    next: {passed: merge, no_checks: merge, failed: implement, timeout: needs_human, error: needs_human}
+    next:
+      passed: merge
+      no_checks: merge
+      failed: implement
+      preexisting: needs_human
+      timeout: needs_human
+      error: needs_human
 
   # The PR is reviewed and green: merge it if the project has automerge on. Without it, or when
   # GitHub refuses (branch protection, conflicts), a human takes over; the `merge` artifact says why.

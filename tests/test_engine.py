@@ -35,15 +35,37 @@ class CIGitHub(FakeGitHub):
         self.logs = {1: "collected 3 items\nFAILED test_hello.py::test_says_hi - AssertionError\n"}
         self.merges: list[dict] = []
         self.merge_refusal: int | None = None  # HTTP status GitHub answers the merge with
+        self.base_checks: list[dict] = []  # what CI reports for the base branch
+        self.reruns: list[tuple[str, int]] = []  # ("job" | "run", id)
+        self.rerun_refusal: tuple[int, str] | None = None  # HTTP status and message
 
     async def check_runs(self, repo, ref):
-        return self.checks
+        return self.base_checks if ref == "main" else self.checks
 
     async def commit_status(self, repo, ref):
         return {"statuses": self.statuses}
 
     async def job_log(self, repo, job_id):
         return self.logs[job_id]
+
+    async def rerun_job(self, repo, job_id):
+        self._rerun("job", job_id)
+
+    async def rerun_failed_jobs(self, repo, run_id):
+        self._rerun("run", run_id)
+
+    def _rerun(self, kind, id_):
+        self.reruns.append((kind, id_))
+        if self.rerun_refusal:
+            status, message = self.rerun_refusal
+            request = httpx.Request("POST", "https://api.github.com/rerun")
+            response = httpx.Response(status, json={"message": message}, request=request)
+            raise httpx.HTTPStatusError("refused", request=request, response=response)
+
+    def finish_rerun(self, conclusion, job_id=2):
+        """The first check's new attempt has finished: GitHub lists it under a new job id."""
+        self.checks[0].update(id=job_id, status="completed", conclusion=conclusion)
+        self.logs[job_id] = self.logs[1]
 
     async def get_pr(self, repo, number):
         return {"number": number, **self.pr_state}
@@ -775,6 +797,8 @@ async def test_red_ci_sends_the_story_back_with_the_failing_log(make_factory, or
     f.gh.checks[0]["conclusion"] = "failure"
     item_id = await f.new_item()
     await f.engine.start(item_id)
+    await f.drain()
+    f.gh.finish_rerun("failure")
     # Run until CI has sent the story back, but not the fix itself yet.
     while (await f.path(item_id))[-2:] != ["ci", "implement"]:
         if f.queue:
@@ -793,6 +817,148 @@ async def test_red_ci_sends_the_story_back_with_the_failing_log(make_factory, or
     assert len(f.gh.prs) == 1  # the fix updated the same PR
     later = f.runner.of("review")[1]["prompt"]
     assert "CI failed" in later  # the reviewer of the fix still sees why it was needed
+
+
+async def in_ci(f, conclusion="failure", **kw) -> str:
+    """A story whose CI has finished with `conclusion`, polled once."""
+    f.gh.checks[0]["conclusion"] = conclusion
+    item_id = await f.new_item(**kw)
+    await f.engine.start(item_id)
+    await f.drain()
+    return item_id
+
+
+async def poll(f) -> list[tuple[str, str]]:
+    return await poll_checks(f.engine, github_factory=lambda _project: f.gh)
+
+
+async def artifact(f, name) -> str:
+    async with f.db.session() as s:
+        query = select(Artifact.content).where(Artifact.name == name).order_by(Artifact.created_at.desc())
+        return (await s.scalars(query)).first() or ""
+
+
+async def test_cancelled_job_is_rerun_once_and_the_story_goes_on(make_factory):
+    f = make_factory(ScriptedRunner())
+    item_id = await in_ci(f, "cancelled")
+    assert (await f.item(item_id)).state == "ci"
+    assert await poll(f) == []  # GitHub still reports the old result: neither a verdict nor a second rerun
+    current, f.gh.checks = f.gh.checks, []
+    assert await poll(f) == []  # the new attempt isn't listed yet: neither `passed` nor `no_checks`
+    f.gh.checks = [{**current[0], "id": 9, "name": "lint", "conclusion": "success"}]
+    assert await poll(f) == []
+    f.gh.checks = current
+    assert f.gh.reruns == [("job", 1)]
+
+    f.gh.finish_rerun("success")
+    assert await poll(f) == [(item_id, "passed")]
+    assert (await f.item(item_id)).state == "merge"
+    assert len(f.runner.of("implement")) == 1
+
+
+async def test_second_failure_of_a_commit_goes_to_the_implementer_and_a_new_commit_gets_its_own_rerun(make_factory):
+    f = make_factory(ScriptedRunner())
+    item_id = await in_ci(f)
+    f.gh.finish_rerun("failure")
+    await f.drain()  # failed → implement → ... → ci with a new commit, whose failure is rerun
+
+    assert (await f.path(item_id)).count("implement") == 2
+    assert (await f.item(item_id)).state == "ci"
+    assert f.gh.reruns == [("job", 1), ("job", 2)]
+    assert all("ci_rerun" not in c["prompt"] and "head_sha" not in c["prompt"] for c in f.runner.calls)
+    assert await artifact(f, "ci_rerun")
+
+
+async def test_failure_goes_to_the_implementer_when_the_rerun_is_not_permitted(make_factory, caplog):
+    f = make_factory(ScriptedRunner())
+    f.gh.rerun_refusal = (403, "Resource not accessible by integration")
+    f.gh.checks[0]["conclusion"] = "failure"
+    item_id = await f.new_item()
+    await f.engine.start(item_id)
+    while (await f.item(item_id)).state != "ci":
+        await f.step(*f.queue.pop(0))
+    assert await poll(f) == [(item_id, "failed")]
+    assert "could not rerun CI jobs" in caplog.text
+
+    # Back in ci with the same commit: the old result counts, it was never rerun.
+    async with f.db.session() as s:
+        await s.execute(update(WorkItem).where(WorkItem.id == item_id).values(state="ci"))
+        await s.commit()
+    assert await poll(f) == [(item_id, "failed")]
+    assert len(f.gh.reruns) == 1
+
+
+async def test_rerun_is_asked_for_again_when_the_workflow_run_was_still_going(make_factory):
+    f = make_factory(ScriptedRunner())
+    f.gh.rerun_refusal = (403, "This workflow is already running")
+    item_id = await in_ci(f)
+    assert (await f.item(item_id)).state == "ci"
+    f.gh.rerun_refusal = None
+    assert await poll(f) == [] and await poll(f) == []
+    assert f.gh.reruns == [("job", 1), ("job", 1)]
+    f.gh.finish_rerun("failure")
+    assert await poll(f) == [(item_id, "failed")]
+
+
+async def test_failed_jobs_of_one_workflow_run_are_rerun_together(make_factory):
+    f = make_factory(ScriptedRunner())
+    url = "https://github.com/acme/app/actions/runs/{}/job/{}"
+    base = f.gh.checks[0] | {"conclusion": "failure"}
+    f.gh.checks = [
+        {**base, "id": i, "name": f"job{i}", "details_url": url.format(run, i)}
+        for i, run in ((1, 70), (2, 70), (3, 71))
+    ]
+    await in_ci(f)
+    assert f.gh.reruns == [("run", 70), ("job", 3)]
+
+
+async def test_no_verdict_until_every_check_has_finished(make_factory):
+    f = make_factory(ScriptedRunner())
+    f.gh.checks.append({**f.gh.checks[0], "id": 5, "name": "slow", "status": "in_progress", "conclusion": None})
+    item_id = await in_ci(f)
+    assert (await f.item(item_id)).state == "ci" and f.gh.reruns == []
+
+
+async def test_action_required_goes_to_a_person_without_a_rerun(make_factory):
+    f = make_factory(ScriptedRunner())
+    item_id = await in_ci(f, "action_required")
+    assert (await f.item(item_id)).state == "needs_human"
+    assert f.gh.reruns == [] and len(f.runner.of("implement")) == 1
+    assert "needs a person to act on GitHub: test" in await artifact(f, "ci")
+
+
+async def test_failure_that_the_base_has_too_goes_to_a_person(make_factory):
+    f = make_factory(ScriptedRunner())
+    f.gh.checks[0]["details_url"] = "https://gh/head"
+    f.gh.base_checks = [{**f.gh.checks[0], "id": 50, "conclusion": "failure", "details_url": "https://gh/base"}]
+    item_id = await in_ci(f)
+    assert (await f.item(item_id)).state == "needs_human"
+    assert f.gh.reruns == [] and len(f.runner.of("implement")) == 1
+    report = await artifact(f, "ci")
+    assert "test: failure" in report and "https://gh/head" in report and "https://gh/base" in report
+
+
+async def test_failure_partly_on_the_base_goes_to_the_implementer_marked(make_factory):
+    f = make_factory(ScriptedRunner())
+    f.gh.base_checks = [{**f.gh.checks[0], "id": 50, "conclusion": "failure"}]
+    f.gh.checks.append({**f.gh.checks[0], "id": 5, "name": "lint", "conclusion": "failure"})
+    f.gh.logs[5] = "E501"
+    f.gh.checks[0]["conclusion"] = "failure"
+    item_id = await f.new_item()
+    await f.engine.start(item_id)
+    while (await f.item(item_id)).state != "ci":
+        await f.step(*f.queue.pop(0))
+    assert await poll(f) == [(item_id, "failed")]
+    test, lint = (await artifact(f, "ci")).split("### lint")
+    assert "Also fails on the base branch" in test and "Also fails" not in lint
+    assert f.gh.reruns == []
+
+
+async def test_unfinished_base_check_does_not_count_as_failing(make_factory):
+    f = make_factory(ScriptedRunner())
+    f.gh.base_checks = [{**f.gh.checks[0], "id": 50, "status": "in_progress", "conclusion": None}]
+    item_id = await in_ci(f)
+    assert (await f.item(item_id)).state == "ci" and f.gh.reruns == [("job", 1)]
 
 
 async def test_ci_waits_for_pending_checks_and_times_out(make_factory):
@@ -825,6 +991,7 @@ async def test_legacy_status_failure_and_no_checks(make_factory):
     async with f.db.session() as s:
         ci = (await s.scalars(select(Artifact.content).where(Artifact.name == "ci"))).all()
     assert "jenkins: failure" in ci[0] and "build broke" in ci[0]
+    assert f.gh.reruns == []  # not a GitHub Actions job
 
 
 async def test_planner_questions_go_to_a_person_and_back(make_factory):
