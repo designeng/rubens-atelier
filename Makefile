@@ -3,7 +3,7 @@
 RUN = uv run --env-file .env
 PORT ?= 8000
 
-.PHONY: help sync infra migrate revision prune-index api worker beat dev stop test lint web-build web-dev web-test mcp clean-branches
+.PHONY: help sync infra migrate revision prune-index api worker beat dev stop test lint web-build web-dev web-test mcp clean-branches release
 
 help:
 	@echo "make sync   git pull --rebase, then git push; stops and lists the files on conflict"
@@ -22,6 +22,7 @@ help:
 	@echo "make web-build  build the board (web/, Vue + Vite) into app/static/dist (needs Node 22 and pnpm)"
 	@echo "make web-dev    Vite dev server for the board on :5173/board/, API proxied to :$(PORT) (run make api too)"
 	@echo "make web-test   type check and unit tests of the board"
+	@echo "make release [bump=major|minor|patch] [v=X.Y.Z]  tag origin/main and publish a GitHub release (default bump: minor)"
 
 # Equalise local and remote: rebase onto origin, then push. A conflict stops the run and is reported explicitly.
 sync:
@@ -114,3 +115,26 @@ clean-branches:
 		git branch -D "$$b" || echo "Failed to delete $$b"; found=1; \
 	done; \
 	if [ "$$found" = 0 ]; then echo "No merged local branches to delete."; fi
+
+# Tags the tip of origin/main (not the local branch) and publishes a GitHub release with notes
+# generated from the merged PRs since the previous tag. Needs gh, authenticated.
+bump ?= minor
+release:
+	@set -e; \
+	git fetch -q --tags origin main; \
+	last=$$(git tag --list 'v*' --sort=-v:refname | head -n1); \
+	if [ -n "$(v)" ]; then next="v$(v:v%=%)"; else \
+		ver=$${last:-v0.0.0}; ver=$${ver#v}; major=$${ver%%.*}; rest=$${ver#*.}; minor=$${rest%%.*}; patch=$${rest#*.}; \
+		case "$(bump)" in \
+			major) next="v$$((major+1)).0.0";; \
+			minor) next="v$$major.$$((minor+1)).0";; \
+			patch) next="v$$major.$$minor.$$((patch+1))";; \
+			*) echo "bump must be major, minor or patch"; exit 1;; \
+		esac; \
+	fi; \
+	if git rev-parse -q --verify "refs/tags/$$next" >/dev/null; then echo "$$next already exists"; exit 1; fi; \
+	sha=$$(git rev-parse origin/main); \
+	echo "Releasing $$next at origin/main $$(git rev-parse --short $$sha) (previous: $${last:-none})"; \
+	git tag -a "$$next" -m "Release $$next" "$$sha"; \
+	git push origin "refs/tags/$$next"; \
+	gh release create "$$next" --verify-tag --title "$$next" --generate-notes $${last:+--notes-start-tag "$$last"}

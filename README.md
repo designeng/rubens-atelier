@@ -235,6 +235,41 @@ Without a webhook, beat asks GitHub about every item in `ci` and `awaiting_merge
 
 Deliveries are verified by their `X-Hub-Signature-256` HMAC rather than the API token; an event only triggers a re-check against GitHub, never a verdict by itself. Without a secret the endpoint answers 404.
 
+## Outgoing webhook
+
+The factory can tell another system (a chat bot, an automation, another agent) when a story needs a person or has finished, so nobody has to watch the board:
+
+1. Set `HARNESS_NOTIFY_WEBHOOK_URL` and `HARNESS_NOTIFY_WEBHOOK_SECRET` (`openssl rand -base64 32`; without a secret the services refuse to start).
+2. Restart api, worker and beat.
+
+| Event | When |
+|---|---|
+| `item.waiting` | a request appeared in the inbox: the planner has questions, the PR waits for a merge, the workflow is stuck |
+| `item.succeeded` | the story is done: merged, and its lessons (if any) are written |
+| `item.failed`, `item.cancelled` | the story ended without a merge |
+
+```json
+{
+  "type": "item.waiting",
+  "timestamp": "2026-12-24T12:00:00+00:00",
+  "data": {
+    "project": {"id": "…", "slug": "app", "repo": "acme/app"},
+    "item": {"id": "…", "kind": "story", "title": "Add greeting", "state": "awaiting_merge", "version": 9, "pr_url": "https://github.com/acme/app/pull/7"},
+    "from_state": "merge",
+    "verdict": "manual",
+    "actor": "engine",
+    "request": {"id": "…", "question": "The PR is open. …", "options": ["merged", "update", "rework", "abandon"]}
+  }
+}
+```
+
+`request` is `null` in the other events. To answer it, use the board, the API or the MCP tool `answer_request` with its `id`.
+
+- **Signature.** Requests follow [Standard Webhooks](https://www.standardwebhooks.com) (`webhook-id`, `webhook-timestamp`, `webhook-signature`), so its libraries verify them with the same secret.
+- **Delivery.** At least once, usually within 10 seconds. An event is stored in the same transaction as the state change, so a crash doesn't lose it. Anything but a 2xx within 10 seconds is retried 7 times over about 22 hours. The worker logs each failure, and `webhook_deliveries` in Postgres keeps the outcome for 7 days.
+- **Repeats and order.** The same event can arrive twice (same `webhook-id`), and events can arrive out of order: compare `item.version`, which grows with every state change.
+- **Scope.** One URL for all projects. Only board items are reported, not runs started with `/tasks` or `/issues/run`. The body is this JSON, so a Slack or Telegram URL needs a small adapter in between.
+
 ## Security
 
 The agent has Bash, and issue text can come from an outsider. Keep in mind:

@@ -61,6 +61,7 @@ def _create_pre_alembic(conn, *, drop: str | None = None) -> None:
     for column in ("planned_files", "review_sha", "review_version"):  # migration 0010
         legacy.tables["work_items"]._columns.remove(legacy.tables["work_items"].c[column])
     legacy.tables["work_items"]._columns.remove(legacy.tables["work_items"].c.pr_conflicts)  # migration 0009
+    legacy.remove(legacy.tables["webhook_deliveries"])  # migration 0011
     legacy.create_all(conn)
     if drop:
         conn.execute(text(f"ALTER TABLE work_items DROP COLUMN {drop}"))
