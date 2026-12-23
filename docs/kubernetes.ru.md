@@ -27,6 +27,7 @@ kubectl -n atelier port-forward svc/atelier-rubens-atelier 8000:8000
 Секрет с переменными окружения создаёте вы (вручную, через External Secrets и т. п.):
 
 ```bash
+kubectl create namespace atelier
 kubectl -n atelier create secret generic atelier-secrets \
   --from-literal=HARNESS_API_TOKEN="$(openssl rand -hex 32)" \
   --from-literal=ANTHROPIC_API_KEY=... \

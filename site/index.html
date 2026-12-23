@@ -158,6 +158,8 @@
   .qs { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
   .qs h3 { font: 600 15px var(--sans); margin: 0 0 12px; letter-spacing: 0; }
   .qs .note { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
+  .section-head.k8s { margin: 56px 0 24px; }
+  .section-head.k8s h3 { font-size: 26px; margin: 0 0 8px; }
 
   .closing { text-align: center; padding: 120px 0; }
   .closing h2 { font-size: clamp(36px, 5vw, 60px); line-height: 1.05; margin: 0 auto 28px; max-width: 760px; }
@@ -400,6 +402,36 @@
   uv run --directory /path/to/rubens-atelier \
   python -m app.mcp_server</pre>
         <p class="note">Then ask Claude to plan an epic, and answer the factory's questions from your terminal.</p>
+      </div>
+    </div>
+
+    <div class="section-head k8s">
+      <h3>Or install it on Kubernetes</h3>
+      <p>A Helm chart runs the API, the worker, the scheduler and the migrations. Bring your own Postgres and Redis. The agent sandbox needs Kubernetes 1.33+ with containerd 2+ or CRI-O.</p>
+    </div>
+    <div class="qs">
+      <div>
+        <h3>Install the chart</h3>
+<pre><span class="k">kubectl</span> create namespace atelier
+<span class="k">kubectl</span> -n atelier create secret generic atelier-secrets \
+  --from-literal=HARNESS_API_TOKEN=<span class="s">"$(openssl rand -hex 32)"</span> \
+  --from-literal=ANTHROPIC_API_KEY=... \
+  --from-literal=HARNESS_GITHUB_TOKEN=... \
+  --from-literal=HARNESS_DATABASE_URL=<span class="s">'postgresql+asyncpg://...'</span> \
+  --from-literal=HARNESS_REDIS_URL=<span class="s">'rediss://...'</span>
+
+<span class="k">helm</span> install atelier \
+  oci://ghcr.io/designeng/charts/rubens-atelier \
+  --version 1.2.0 -n atelier -f values.yaml</pre>
+      </div>
+      <div>
+        <h3>values.yaml</h3>
+<pre>existingSecret: atelier-secrets
+worker:
+  sandbox:
+    <span class="c"># copies the seccomp profile to the nodes</span>
+    installProfile: true</pre>
+        <p class="note">Ingress, network policies, Pod Security and upgrades are covered in the <a href="https://github.com/designeng/rubens-atelier/blob/main/docs/kubernetes.ru.md">Kubernetes guide</a> (in Russian).</p>
       </div>
     </div>
   </div>
