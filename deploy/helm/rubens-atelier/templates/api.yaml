@@ -1,0 +1,120 @@
+{{- $name := include "atelier.fullname" . -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.api.service.type }}
+  selector:
+    {{- include "atelier.selector" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    - {name: http, port: {{ .Values.api.service.port }}, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-api
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      {{- include "atelier.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "atelier.selector" . | nindent 8 }}
+        app.kubernetes.io/component: api
+      annotations:
+        {{- include "atelier.checksum" . | nindent 8 }}
+    spec:
+      {{- include "atelier.podBase" . | nindent 6 }}
+      securityContext:
+        {{- include "atelier.podSecurity" . | nindent 8 }}
+      {{- if eq .Values.persistence.accessMode "ReadWriteOnce" }}
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "atelier.selector" . | nindent 18 }}
+                  app.kubernetes.io/component: worker
+      {{- end }}
+      initContainers:
+        {{- include "atelier.waitForSchema" . | nindent 8 }}
+      containers:
+        - name: api
+          image: {{ include "atelier.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Open event streams would otherwise hold a stopping pod until SIGKILL.
+          command: [uvicorn, "app.api:app", --host, 0.0.0.0, --port, "8000", --timeout-graceful-shutdown, "20"]
+          envFrom:
+            {{- include "atelier.envFrom" . | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8000}
+          # /healthz fails while Redis or Postgres is down; restarting the API would not help then.
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 20
+          securityContext:
+            {{- include "atelier.containerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /workspaces, subPath: workspaces, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}-worker
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ $.Values.ingress.host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ required "ingress.host is required" .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port: {name: http}
+{{- end }}

@@ -1,0 +1,105 @@
+# See docs/kubernetes.ru.md. Every HARNESS_* variable is described in .env.example.
+image:
+  repository: ghcr.io/designeng/rubens-atelier
+  tag: ""  # default: the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Non-secret settings, as environment variables. Quote the values.
+config:
+  HARNESS_MAX_AGENTS: "4"
+  HARNESS_MAX_AGENTS_PER_PROJECT: "2"
+
+# A Secret you manage, whose keys are environment variables: HARNESS_API_TOKEN, ANTHROPIC_API_KEY,
+# HARNESS_GITHUB_TOKEN or HARNESS_GITHUB_APP_*, and for external databases HARNESS_DATABASE_URL
+# and HARNESS_REDIS_URL. Restart the pods after changing it.
+existingSecret: ""
+# Or let the chart create it (the values then also sit in Helm's release Secret):
+#   secrets: {HARNESS_API_TOKEN: ..., ANTHROPIC_API_KEY: ...}
+secrets: {}
+
+# For a trial only: one pod, no backups. Production: leave off and give the URL of a managed one,
+# here or as HARNESS_DATABASE_URL in existingSecret.
+postgresql:
+  enabled: false
+  image: postgres:17-alpine
+  password: ""  # required when enabled; it is fixed when the volume is first created
+  storage: 10Gi
+  storageClass: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+externalDatabase:
+  url: ""  # postgresql+asyncpg://user:password@host:5432/harness
+
+redis:
+  enabled: false
+  image: redis:7-alpine
+  password: ""  # required when enabled
+  storage: 2Gi
+  storageClass: ""
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+externalRedis:
+  url: ""  # rediss://:password@host:6379/0
+
+api:
+  replicas: 1
+  service:
+    type: ClusterIP
+    port: 8000
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+  nodeSelector: {}
+  tolerations: []
+
+ingress:
+  enabled: false
+  className: ""
+  # The board streams events (SSE). For ingress-nginx:
+  #   nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  annotations: {}
+  host: ""
+  tlsSecretName: ""
+
+# Always one pod: a story's clone and its agents' sessions live on its volume. Scale it with
+# concurrency, HARNESS_MAX_AGENTS and resources.
+worker:
+  concurrency: 6  # at least HARNESS_MAX_AGENTS, plus room for actions (push, PR)
+  terminationGracePeriodSeconds: 600  # running agents get this long to finish
+  resources:
+    requests: {cpu: "1", memory: 4Gi}
+  nodeSelector: {}
+  tolerations: []
+  sandbox:
+    # The agent's Bash sandbox (bubblewrap). It needs a user namespace for the pod (hostUsers: false),
+    # an unmasked /proc and the seccomp profile below, so Kubernetes 1.33+ and containerd 2+ or
+    # CRI-O. Without it Bash can read the worker's secrets: turn it off for trusted tasks only.
+    enabled: true
+    # Path under the kubelet's seccomp directory on the node (files/seccomp-worker.json).
+    localhostProfile: rubens-atelier/seccomp-worker.json
+    # A DaemonSet that puts the profile there. Needs hostPath; off = you distribute the file.
+    installProfile: false
+    kubeletSeccompDir: /var/lib/kubelet/seccomp
+    installerImage: busybox:1.37
+    # On AppArmor nodes (Ubuntu) the runtime's default profile may block the mounts: "Unconfined".
+    appArmorProfile: ""
+
+beat:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+  nodeSelector: {}
+  tolerations: []
+
+persistence:
+  size: 50Gi
+  storageClass: ""
+  # ReadWriteOnce puts api on the worker's node, as both mount the volume.
+  accessMode: ReadWriteOnce
+
+networkPolicy:
+  enabled: true
+  # What the worker (agents and verify commands included) may not reach. Default: cloud metadata.
+  # Add your internal ranges to cut agents off from them; DNS and this release's pods stay open.
+  workerBlockedCIDRs:
+    - 169.254.169.254/32

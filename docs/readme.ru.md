@@ -23,6 +23,8 @@ docker compose up -d --build  # redis, postgres, migrate (разовый), api :
 
 Агенту в контейнере нужен ключ его провайдера. Для Claude Code (по умолчанию) это `ANTHROPIC_API_KEY` или вместо него `CLAUDE_CODE_OAUTH_TOKEN`, который выдаёт `claude setup-token`; логин из keychain хоста в контейнер не попадает. OpenRouter нужен `HARNESS_OPENROUTER_API_KEY`, Codex — `HARNESS_CODEX_API_KEY` (см. [Провайдеры](#провайдеры)).
 
+Kubernetes: Helm-чарт в `deploy/helm/rubens-atelier`, см. [kubernetes.ru.md](kubernetes.ru.md).
+
 Локально без Docker, со своими Redis и Postgres:
 
 ```bash
@@ -35,7 +37,7 @@ uv run pytest
 uv run ruff check . && uv run pyright                           # или: make lint
 ```
 
-CI (`.github/workflows/ci.yml`) на каждом pull request и при push в `main` запускает pytest, ruff, pyright, `make web-test` и сборку Docker-образа (без push).
+CI (`.github/workflows/ci.yml`) на каждом pull request и при push в `main` запускает pytest, ruff, pyright, `make web-test`, сборку Docker-образа (без push) и рендер Helm-чарта. Тег `v*` (`make release`) публикует образ и чарт в GHCR (`release.yml`).
 
 ### Доска (web/)
 

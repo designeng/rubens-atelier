@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.config import settings
 from app.db import Base
-from app.migrate import PRE_ALEMBIC_REVISION, REVISION_0001_COLUMNS, _missing, alembic_config, migrate
+from app.migrate import PRE_ALEMBIC_REVISION, REVISION_0001_COLUMNS, _missing, alembic_config, migrate, wait
 
 
 def _run(fn):
@@ -144,3 +144,21 @@ def test_unreachable_database_is_reported_without_a_traceback(monkeypatch):
 
     assert "127.0.0.1:1" in str(exc.value)
     assert "s3cret" not in str(exc.value)
+
+
+def test_wait_returns_once_the_schema_is_at_head():
+    migrate()
+    wait(timeout=0)
+
+
+def test_wait_gives_up_on_a_database_that_is_not_migrated():
+    with pytest.raises(SystemExit, match="no revision"):
+        wait(timeout=0)
+    assert _run(lambda c: inspect(c).get_table_names()) == []
+
+
+def test_wait_reports_an_unreachable_database_without_its_url(monkeypatch, capsys):
+    monkeypatch.setattr(settings, "database_url", "postgresql+asyncpg://u:s3cret@127.0.0.1:1/harness")
+    with pytest.raises(SystemExit, match="not ready"):
+        wait(timeout=0)
+    assert "s3cret" not in capsys.readouterr().out

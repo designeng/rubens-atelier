@@ -1,0 +1,51 @@
+# Exactly one: a second beat would send every periodic task twice.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "atelier.fullname" . }}-beat
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "atelier.selector" . | nindent 6 }}
+      app.kubernetes.io/component: beat
+  template:
+    metadata:
+      labels:
+        {{- include "atelier.selector" . | nindent 8 }}
+        app.kubernetes.io/component: beat
+      annotations:
+        {{- include "atelier.checksum" . | nindent 8 }}
+    spec:
+      {{- include "atelier.podBase" . | nindent 6 }}
+      securityContext:
+        {{- include "atelier.podSecurity" . | nindent 8 }}
+      initContainers:
+        {{- include "atelier.waitForSchema" . | nindent 8 }}
+      containers:
+        - name: beat
+          image: {{ include "atelier.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [celery, -A, app.celery_app, beat, -l, info, -s, /tmp/celerybeat-schedule, --pidfile=]
+          envFrom:
+            {{- include "atelier.envFrom" . | nindent 12 }}
+          securityContext:
+            {{- include "atelier.containerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.beat.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.beat.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.beat.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
