@@ -138,6 +138,15 @@ class GitHub:
         """Combined legacy commit statuses (CI systems that don't use the Checks API)."""
         return await self._req("GET", f"/repos/{repo}/commits/{ref}/status")
 
+    async def rerun_job(self, repo: str, job_id: int) -> None:
+        """Run the job again, with the jobs that depend on it, as a new attempt of its workflow run.
+        GitHub refuses (403) while the run is still going."""
+        await self._req("POST", f"/repos/{repo}/actions/jobs/{job_id}/rerun")
+
+    async def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+        """Like `rerun_job`, for all failed jobs of one workflow run in a single new attempt."""
+        await self._req("POST", f"/repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs")
+
     async def job_log(self, repo: str, job_id: int) -> str:
         # Redirects to blob storage; httpx drops the Authorization header on the cross-origin hop.
         resp = await self.http.get(f"/repos/{repo}/actions/jobs/{job_id}/logs", follow_redirects=True)

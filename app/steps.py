@@ -45,6 +45,7 @@ from .execution import execute_task, item_workspace
 from .github import GitHub
 from .models import FailureReason, TaskCreate, TaskStatus
 from .providers import reports_cost, resumable, route, run_routed
+from .reflection import HIDDEN
 from .runner import AgentRunner
 from .store import TaskStore
 from .workflow import DONE, ERROR, State, verdict_schema
@@ -502,7 +503,7 @@ async def build_prompt(
         async with engine.db.session() as s:
             prompt += await memory.render(s, project.id)
         prompt += UNTRUSTED + Template(TASK).safe_substitute(fields)
-    rows = [a for a in (await latest_artifact_rows(engine, item.id)).values() if a.name != HARNESS_ISSUES]
+    rows = [a for a in (await latest_artifact_rows(engine, item.id)).values() if a.name not in HIDDEN]
     if since:
         rows = [
             a

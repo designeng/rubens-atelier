@@ -7,6 +7,9 @@ fallback for lost deliveries and for time-based verdicts (no_checks, timeout). A
 returns a verdict once it knows the outcome, or None to be asked again next poll;
 details (e.g. which CI jobs failed and their log tails) become an artifact that the
 next agent sees.
+
+The ci check sorts out failures the code is not to blame for before an agent is started: jobs
+that fail on the base branch too, and jobs that pass when run again.
 """
 
 import asyncio
@@ -15,7 +18,10 @@ import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 
+import httpx
+from pydantic import BaseModel
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .db import Artifact, Project, WorkItem, aware, utcnow
 from .engine import Engine
@@ -28,10 +34,15 @@ log = logging.getLogger(__name__)
 FAILED_CONCLUSIONS = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
 MAX_LOGS = 3
 LOG_TAIL = 5_000
+ACTION_REQUIRED = "action_required"
+# Artifact recording the rerun of a commit's failed jobs (see `Rerun`). Bookkeeping, kept out of
+# agents' prompts (reflection.HIDDEN).
+CI_RERUN = "ci_rerun"
 
 
 @dataclass
 class CheckContext:
+    engine: Engine
     gh: GitHub
     project: Project
     item: WorkItem
@@ -49,17 +60,71 @@ class Result:
     conclusion: str | None
     url: str | None = None
     summary: str | None = None
-    job_id: int | None = None  # GitHub Actions job, whose log we can fetch
+    job_id: int | None = None  # GitHub Actions job, whose log we can fetch and which we can rerun
+
+    @property
+    def failed(self) -> bool:
+        return self.done and self.conclusion in FAILED_CONCLUSIONS
+
+
+class Rerun(BaseModel):
+    """What the `ci_rerun` artifact holds."""
+
+    head_sha: str
+    jobs: dict[int, str] = {}  # rerun: name by the id of the failed attempt
+    busy: list[int] = []  # not rerun yet, GitHub was still finishing their workflow run: try again
 
 
 Check = Callable[[CheckContext], Awaitable[tuple[str | None, str]]]
 
 
 async def ci(ctx: CheckContext) -> tuple[str | None, str]:
-    """GitHub checks and commit statuses on the PR's head commit."""
+    """GitHub checks and commit statuses on the PR's head commit, judged once all have finished.
+    If everything that failed fails on the base branch too, the verdict is `preexisting`. Otherwise
+    failed GitHub Actions jobs are rerun, once per commit, before the verdict is `failed`."""
     repo, sha = ctx.project.repo, ctx.item.head_sha
     if not sha:
         return ERROR, "no pushed commit is recorded for this item"
+    results = await _results(ctx.gh, repo, sha)
+    # Read after the results: a rerun recorded in between then explains the old failures among them.
+    async with ctx.engine.db.session() as s:
+        mark = await _find_rerun(s, ctx.item.id, sha)
+    rerun = Rerun.model_validate_json(mark.content) if mark else Rerun(head_sha=sha)
+    # Passing outcomes get an artifact too, superseding an earlier failure report.
+    if not results and not rerun.jobs:
+        if ctx.waited >= ctx.state.grace_seconds:
+            return "no_checks", f"No CI checks reported on {sha[:12]}."
+        await _look_at_pr(ctx)
+        return None, ""
+    # GitHub may go on reporting a job we have rerun as failed, or not list its new attempt yet.
+    superseded = any(r.failed and r.job_id in rerun.jobs for r in results)
+    unlisted = set(rerun.jobs.values()) - {r.name for r in results}
+    if superseded or unlisted or not all(r.done for r in results):
+        await _look_at_pr(ctx)
+        return None, ""
+
+    failed = [r for r in results if r.failed]
+    if not failed:
+        return "passed", f"CI passed on {sha[:12]}: " + ", ".join(r.name for r in results)
+    if waiting := [r for r in failed if r.conclusion == ACTION_REQUIRED]:
+        names = ", ".join(r.name for r in waiting)
+        intro = f"CI on {sha[:12]} needs a person to act on GitHub: {names}."
+        return ERROR, await _describe(ctx.gh, repo, intro, failed)
+
+    base = ctx.item.base_branch
+    on_base = {r.name: r for r in await _results(ctx.gh, repo, base) if r.failed} if base else {}
+    if all(r.name in on_base for r in failed):
+        intro = f"CI failed on {sha[:12]}, but every failed check also fails on the head of {base}."
+        return "preexisting", await _describe(ctx.gh, repo, intro, failed, on_base)
+    known = any(r.name in on_base for r in failed)
+    if not known and all(r.job_id for r in failed) and await _rerun(ctx, sha, failed):
+        await _look_at_pr(ctx)
+        return None, ""
+    intro = f"CI failed on {sha[:12]}. Find the root cause, fix it and commit; do not disable checks."
+    return "failed", await _describe(ctx.gh, repo, intro, failed, on_base)
+
+
+async def _results(gh: GitHub, repo: str, ref: str) -> list[Result]:
     results = [
         Result(
             name=r["name"],
@@ -69,28 +134,82 @@ async def ci(ctx: CheckContext) -> tuple[str | None, str]:
             summary=(r.get("output") or {}).get("summary"),
             job_id=r["id"] if (r.get("app") or {}).get("slug") == "github-actions" else None,
         )
-        for r in await ctx.gh.check_runs(repo, sha)
+        for r in await gh.check_runs(repo, ref)
     ]
-    for st in (await ctx.gh.commit_status(repo, sha)).get("statuses", []):
+    for st in (await gh.commit_status(repo, ref)).get("statuses", []):
         state = st["state"]  # pending | success | failure | error
         results.append(
             Result(st["context"], state != "pending", "success" if state == "success" else "failure",
                    st.get("target_url"), st.get("description"))
         )
+    return results
 
-    failed = [r for r in results if r.done and r.conclusion in FAILED_CONCLUSIONS]
-    if failed:
-        return "failed", await _describe(ctx.gh, repo, sha, failed)
-    # Passing outcomes get an artifact too, superseding an earlier failure report.
-    if not results:
-        if ctx.waited >= ctx.state.grace_seconds:
-            return "no_checks", f"No CI checks reported on {sha[:12]}."
-        await _look_at_pr(ctx)
-        return None, ""
-    if all(r.done for r in results):
-        return "passed", f"CI passed on {sha[:12]}: " + ", ".join(r.name for r in results)
-    await _look_at_pr(ctx)
-    return None, ""
+
+async def _find_rerun(s: AsyncSession, item_id: str, sha: str) -> Artifact | None:
+    marks = await s.scalars(select(Artifact).where(Artifact.item_id == item_id, Artifact.name == CI_RERUN))
+    return next((a for a in marks if Rerun.model_validate_json(a.content).head_sha == sha), None)
+
+
+async def _rerun(ctx: CheckContext, sha: str, failed: list[Result]) -> bool:
+    """Rerun the failed GitHub Actions jobs. True: wait for the new results. False: they have had
+    their rerun, or GitHub refuses it.
+    The mark is written before the calls and under the item's lock, so of two polls at once
+    (webhook and beat) one reruns the jobs and the other waits."""
+    names = {r.job_id: r.name for r in failed if r.job_id}
+    async with ctx.engine.db.session() as s:
+        item = await s.get(WorkItem, ctx.item.id, with_for_update=True)
+        if item is None or item.version != ctx.item.version:
+            return True  # moved on: `advance` would ignore a verdict anyway
+        mark = await _find_rerun(s, item.id, sha)
+        if mark is None:
+            rerun = Rerun(head_sha=sha)
+            mark = Artifact(item_id=item.id, name=CI_RERUN)
+            s.add(mark)
+        else:
+            rerun = Rerun.model_validate_json(mark.content)
+            if names.keys() <= rerun.jobs.keys():
+                return True  # another poll is at it
+            if not names.keys() <= set(rerun.busy):
+                return False
+        rerun.jobs |= names
+        rerun.busy = []
+        mark.content = rerun.model_dump_json()
+        await s.commit()
+        mark_id = mark.id
+
+    # A workflow run takes one rerun at a time, so its failed jobs have to go together.
+    groups: dict[str, list[int]] = {}
+    for r in failed:
+        if r.job_id:
+            run = re.search(r"/actions/runs/(\d+)", r.url or "")
+            groups.setdefault(run[1] if run else f"job {r.job_id}", []).append(r.job_id)
+    refused = False
+    for run_id, job_ids in groups.items():
+        try:
+            if len(job_ids) > 1:
+                await ctx.gh.rerun_failed_jobs(ctx.project.repo, int(run_id))
+            else:
+                await ctx.gh.rerun_job(ctx.project.repo, job_ids[0])
+        except Exception as e:
+            # Not rerun: their old results count again.
+            for job_id in job_ids:
+                del rerun.jobs[job_id]
+            if _already_running(e):
+                rerun.busy += job_ids
+            else:
+                log.warning("could not rerun CI jobs %s of item %s", job_ids, ctx.item.id, exc_info=True)
+                refused = True
+    if refused or rerun.busy:
+        async with ctx.engine.db.session() as s:
+            content = rerun.model_dump_json()
+            await s.execute(update(Artifact).where(Artifact.id == mark_id).values(content=content))
+            await s.commit()
+    return not refused
+
+
+def _already_running(e: Exception) -> bool:
+    """GitHub answers 403 both to this and to a missing permission; only the message differs."""
+    return isinstance(e, httpx.HTTPStatusError) and "already running" in e.response.text.lower()
 
 
 async def _look_at_pr(ctx: CheckContext) -> None:
@@ -112,10 +231,16 @@ def _conflicts(pr: dict) -> bool | None:
     return None if pr.get("mergeable") is None else pr["mergeable"] is False
 
 
-async def _describe(gh: GitHub, repo: str, sha: str, failed: list[Result]) -> str:
-    parts = [f"CI failed on {sha[:12]}. Find the root cause, fix it and commit; do not disable checks."]
+async def _describe(
+    gh: GitHub, repo: str, intro: str, failed: list[Result], on_base: dict[str, Result] | None = None
+) -> str:
+    """`on_base`: the failed checks of the base branch by name; those in `failed` are marked."""
+    parts = [intro]
     for i, r in enumerate(failed):
-        parts.append(f"### {r.name}: {r.conclusion}\n{r.url or ''}\n{r.summary or ''}".rstrip())
+        part = f"### {r.name}: {r.conclusion}\n{r.url or ''}"
+        if same := (on_base or {}).get(r.name):
+            part += f"\nAlso fails on the base branch: {same.url or same.conclusion}"
+        parts.append(f"{part}\n{r.summary or ''}".rstrip())
         if r.job_id and i < MAX_LOGS:
             try:
                 log_text = await gh.job_log(repo, r.job_id)
@@ -202,7 +327,9 @@ async def poll_checks(
                     project = projects[item.project_id]
                     if project.installation_id not in clients:
                         clients[project.installation_id] = github_factory(project)
-                    context = CheckContext(clients[project.installation_id], project, item, st, waited)
+                    context = CheckContext(
+                        engine, clients[project.installation_id], project, item, st, waited
+                    )
                     verdict, details = await check(context)
                     if context.pr_seen and context.pr_conflicts != item.pr_conflicts:
                         await _save_pr_conflicts(engine, item.id, context.pr_conflicts)
