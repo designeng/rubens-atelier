@@ -1,0 +1,17 @@
+{{- $name := include "atelier.fullname" . -}}
+{{- if .Values.ingress.enabled }}
+Board: http{{ if .Values.ingress.tlsSecretName }}s{{ end }}://{{ .Values.ingress.host }}/board
+{{- else }}
+Board: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $name }} 8000:{{ .Values.api.service.port }}
+       then http://localhost:8000/board (it asks for HARNESS_API_TOKEN)
+{{- end }}
+
+Check Redis, Postgres and the agent's sandbox: helm -n {{ .Release.Namespace }} test {{ .Release.Name }}
+{{- if not .Values.worker.sandbox.enabled }}
+
+WARNING: the sandbox is off, so an agent's Bash can read the worker's secrets. Trusted tasks only.
+{{- else if not .Values.worker.sandbox.installProfile }}
+
+The worker needs {{ .Values.worker.sandbox.localhostProfile }} in the kubelet's seccomp directory on its node
+(the chart's files/seccomp-worker.json), or worker.sandbox.installProfile=true. Until then it stays in CreateContainerError.
+{{- end }}

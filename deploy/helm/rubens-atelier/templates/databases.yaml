@@ -1,0 +1,98 @@
+{{- $name := include "atelier.fullname" . -}}
+{{- range $db := list "postgresql" "redis" }}
+{{- $v := index $.Values $db }}
+{{- if $v.enabled }}
+{{- $pg := eq $db "postgresql" }}
+{{- $port := ternary 5432 6379 $pg }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-{{ $db }}
+  labels:
+    {{- include "atelier.labels" $ | nindent 4 }}
+stringData:
+  password: {{ $v.password | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $db }}
+  labels:
+    {{- include "atelier.labels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "atelier.selector" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $db }}
+  ports:
+    - {name: {{ $db }}, port: {{ $port }}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-{{ $db }}
+  labels:
+    {{- include "atelier.labels" $ | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ $name }}-{{ $db }}
+  selector:
+    matchLabels:
+      {{- include "atelier.selector" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $db }}
+  template:
+    metadata:
+      labels:
+        {{- include "atelier.selector" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $db }}
+    spec:
+      {{- include "atelier.podBase" $ | nindent 6 }}
+      # The users of the alpine images.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ ternary 70 999 $pg }}
+        runAsGroup: {{ ternary 70 1000 $pg }}
+        fsGroup: {{ ternary 70 1000 $pg }}
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $db }}
+          image: {{ $v.image }}
+          {{- if $pg }}
+          env:
+            - {name: POSTGRES_USER, value: harness}
+            - {name: POSTGRES_DB, value: harness}
+            - {name: PGDATA, value: /data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $name }}-{{ $db }}, key: password}}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, harness, -d, harness]}
+          {{- else }}
+          command: [sh, -c, 'printf "requirepass \"%s\"\nappendonly yes\ndir /data\n" "$REDISCLI_AUTH" | exec redis-server -']
+          env:
+            - name: REDISCLI_AUTH
+              valueFrom: {secretKeyRef: {name: {{ $name }}-{{ $db }}, key: password}}
+          readinessProbe:
+            exec: {command: [redis-cli, ping]}
+          {{- end }}
+          ports:
+            - {name: {{ $db }}, containerPort: {{ $port }}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $v.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $v.storage }}
+{{- end }}
+{{- end }}

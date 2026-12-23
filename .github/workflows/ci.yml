@@ -60,3 +60,14 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: lint and render
+        run: |
+          for values in deploy/helm/rubens-atelier/ci/*-values.yaml; do
+            helm lint --strict deploy/helm/rubens-atelier -f "$values"
+            helm template atelier deploy/helm/rubens-atelier -f "$values" > /dev/null
+          done

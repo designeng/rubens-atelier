@@ -1,5 +1,6 @@
 # The board (web/) is built in a Node stage; only its dist/ goes into the image.
-FROM node:22-slim AS web
+# The output is the same for every architecture, so a multi-arch build runs it once, natively.
+FROM --platform=$BUILDPLATFORM node:22-slim AS web
 RUN corepack enable
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./

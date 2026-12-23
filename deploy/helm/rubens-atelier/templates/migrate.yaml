@@ -1,0 +1,35 @@
+{{- define "atelier.migrateSpec" -}}
+backoffLimit: 10
+template:
+  metadata:
+    labels:
+      {{- include "atelier.selector" . | nindent 6 }}
+      app.kubernetes.io/component: migrate
+    annotations:
+      {{- include "atelier.checksum" . | nindent 6 }}
+  spec:
+    {{- include "atelier.podBase" . | nindent 4 }}
+    restartPolicy: OnFailure
+    securityContext:
+      {{- include "atelier.podSecurity" . | nindent 6 }}
+    containers:
+      - name: migrate
+        image: {{ include "atelier.image" . }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: [python, -m, app.migrate]
+        envFrom:
+          {{- include "atelier.envFrom" . | nindent 10 }}
+        securityContext:
+          {{- include "atelier.containerSecurity" . | nindent 10 }}
+{{- end -}}
+{{- $spec := include "atelier.migrateSpec" . -}}
+# A Job can't be changed, so its name follows its spec. It is not a hook: the bundled database and
+# the chart's Secrets must exist first. The other pods wait for the schema in an init container.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "atelier.fullname" . }}-migrate-{{ $spec | sha256sum | trunc 8 }}
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+spec:
+  {{- $spec | nindent 2 }}

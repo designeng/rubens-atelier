@@ -1,0 +1,182 @@
+{{- $name := include "atelier.fullname" . -}}
+{{- $sandbox := .Values.worker.sandbox -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-worker
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+  annotations:
+    # Unpushed work of unfinished stories: `helm uninstall` leaves it.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ .Values.persistence.accessMode }}]
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-worker
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: {{ $name }}-worker
+  selector:
+    matchLabels:
+      {{- include "atelier.selector" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "atelier.selector" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+      annotations:
+        {{- include "atelier.checksum" . | nindent 8 }}
+    spec:
+      {{- include "atelier.podBase" . | nindent 6 }}
+      {{- if $sandbox.enabled }}
+      hostUsers: false
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- include "atelier.podSecurity" . | nindent 8 }}
+      {{- if eq .Values.persistence.accessMode "ReadWriteOnce" }}
+      # A restarted worker goes back to the node where api still holds the volume.
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "atelier.selector" . | nindent 20 }}
+                    app.kubernetes.io/component: api
+      {{- end }}
+      initContainers:
+        {{- include "atelier.waitForSchema" . | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "atelier.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [celery, -A, app.celery_app, worker, -l, info, --concurrency, {{ .Values.worker.concurrency | quote }}]
+          envFrom:
+            {{- include "atelier.envFrom" . | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            {{- if $sandbox.enabled }}
+            procMount: Unmasked
+            seccompProfile:
+              type: Localhost
+              localhostProfile: {{ $sandbox.localhostProfile }}
+            {{- with $sandbox.appArmorProfile }}
+            appArmorProfile:
+              type: {{ . }}
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /workspaces, subPath: workspaces}
+            # Agents' sessions: a step cut by a restart resumes from them.
+            - {name: data, mountPath: /home/agent/.claude, subPath: claude}
+            - {name: data, mountPath: /home/agent/.codex, subPath: codex}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}-worker
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if and $sandbox.enabled $sandbox.installProfile }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-seccomp
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+data:
+  seccomp-worker.json: |
+    {{- .Files.Get "files/seccomp-worker.json" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}-seccomp
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "atelier.selector" . | nindent 6 }}
+      app.kubernetes.io/component: seccomp
+  template:
+    metadata:
+      labels:
+        {{- include "atelier.selector" . | nindent 8 }}
+        app.kubernetes.io/component: seccomp
+      annotations:
+        checksum/profile: {{ .Files.Get "files/seccomp-worker.json" | sha256sum }}
+    spec:
+      {{- include "atelier.podBase" . | nindent 6 }}
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: install
+          image: {{ $sandbox.installerImage }}
+          command:
+            - sh
+            - -ec
+            - |
+              target="/host/$PROFILE"
+              mkdir -p "$(dirname "$target")"
+              cp /profile/seccomp-worker.json "$target.tmp"
+              mv "$target.tmp" "$target"
+              echo "installed $PROFILE"
+              exec sleep 2147483647
+          env:
+            - name: PROFILE
+              value: {{ $sandbox.localhostProfile }}
+          # Root: the kubelet's directory belongs to it.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [DAC_OVERRIDE]
+          resources:
+            requests: {cpu: 1m, memory: 8Mi}
+          volumeMounts:
+            - {name: profile, mountPath: /profile}
+            - {name: host, mountPath: /host}
+      volumes:
+        - name: profile
+          configMap:
+            name: {{ $name }}-seccomp
+        - name: host
+          hostPath:
+            path: {{ $sandbox.kubeletSeccompDir }}
+            type: DirectoryOrCreate
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

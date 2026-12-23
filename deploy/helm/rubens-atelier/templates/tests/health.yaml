@@ -1,0 +1,38 @@
+# `helm test`: Redis, Postgres and the agent's Bash sandbox, as the API reports them.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "atelier.fullname" . }}-test
+  labels:
+    {{- include "atelier.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  {{- include "atelier.podBase" . | nindent 2 }}
+  restartPolicy: Never
+  securityContext:
+    {{- include "atelier.podSecurity" . | nindent 4 }}
+  containers:
+    - name: health
+      image: {{ include "atelier.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command:
+        - python
+        - -c
+        - |
+          import json, sys, time, urllib.request
+          url = "http://{{ include "atelier.fullname" . }}:{{ .Values.api.service.port }}/healthz"
+          for _ in range(30):  # the worker reports its sandbox a little after it starts
+              try:
+                  body = json.load(urllib.request.urlopen(url, timeout=5))
+              except OSError as e:
+                  body = {"ok": False, "error": str(e)}
+              if body["ok"] and body["sandbox"] is not None:
+                  break
+              time.sleep(2)
+          print(body)
+          sys.exit(0 if body["ok"] and body["sandbox"] else 1)
+      securityContext:
+        {{- include "atelier.containerSecurity" . | nindent 8 }}

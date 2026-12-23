@@ -1,0 +1,10 @@
+apiVersion: v2
+name: rubens-atelier
+description: A software factory where coding agents plan, implement and open PRs
+type: application
+# Both versions are set from the git tag when a release is published (.github/workflows/release.yml).
+version: 0.0.0
+appVersion: "0.0.0"
+home: https://github.com/designeng/rubens-atelier
+sources:
+  - https://github.com/designeng/rubens-atelier

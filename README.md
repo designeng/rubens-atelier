@@ -25,6 +25,8 @@ Without `HARNESS_API_TOKEN` the API accepts only requests from this machine: a l
 
 The agent inside the container needs a key for its provider. For Claude Code (the default) that is `ANTHROPIC_API_KEY`, or `CLAUDE_CODE_OAUTH_TOKEN` instead, which `claude setup-token` issues; the login from the host keychain does not reach the container. OpenRouter needs `HARNESS_OPENROUTER_API_KEY` and Codex `HARNESS_CODEX_API_KEY` (see [Providers](#providers)).
 
+Kubernetes: a Helm chart in `deploy/helm/rubens-atelier`, see [docs/kubernetes.ru.md](docs/kubernetes.ru.md) (in Russian).
+
 Local development: `make dev` starts Redis and Postgres in Docker, migrates the schema (`make migrate`), then the api, worker and beat on the host (Ctrl-C stops all three). See `make help` for the other targets.
 
 Locally without Docker, with your own Redis and Postgres:
@@ -39,7 +41,7 @@ uv run pytest
 uv run ruff check . && uv run pyright                           # or: make lint
 ```
 
-CI (`.github/workflows/ci.yml`) runs pytest, ruff, pyright, `make web-test` and a Docker build (no push) on every pull request and on pushes to `main`.
+CI (`.github/workflows/ci.yml`) runs pytest, ruff, pyright, `make web-test`, a Docker build (no push) and a render of the Helm chart on every pull request and on pushes to `main`. A `v*` tag (`make release`) publishes the image and the chart to GHCR (`release.yml`).
 
 The landing page lives in `site/` (plain HTML, no build). `.github/workflows/pages.yml` publishes that folder alone to https://designeng.github.io/rubens-atelier/ whenever it changes on `main`.
 

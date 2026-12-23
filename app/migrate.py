@@ -2,12 +2,19 @@
 
 Runs as its own step before api, worker and beat. A database built before Alembic (tables but
 no alembic_version) is first stamped at the initial revision, whose schema it already has.
+
+`python -m app.migrate --wait` changes nothing: it returns once the schema is at the latest
+migration. Kubernetes runs it before each service, as compose's `depends_on: migrate` does.
 """
 
+import argparse
 import asyncio
+import time
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -98,5 +105,36 @@ def migrate() -> None:
     command.upgrade(config, "head")
 
 
+async def _revision() -> str | None:
+    engine = create_async_engine(settings.database_url)
+    try:
+        async with engine.connect() as conn:
+            return await conn.run_sync(lambda c: MigrationContext.configure(c).get_current_revision())
+    finally:
+        await engine.dispose()
+
+
+def wait(timeout: float = 600, interval: float = 3) -> None:
+    head = ScriptDirectory.from_config(alembic_config()).get_current_head()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            current = asyncio.run(_revision())
+            if current == head:
+                return
+            state = f"schema is at {current or 'no revision'}, waiting for {head}"
+        except Exception as exc:  # not up yet, still starting, or the role is not created yet
+            state = f"database is not ready: {type(exc).__name__}"
+        print(state, flush=True)
+        if time.monotonic() >= deadline:
+            raise SystemExit(f"gave up after {timeout:g}s: {state}")
+        time.sleep(interval)
+
+
 if __name__ == "__main__":
-    migrate()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wait", action="store_true", help="only wait until the schema is up to date")
+    if parser.parse_args().wait:
+        wait()
+    else:
+        migrate()

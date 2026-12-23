@@ -1,0 +1,18 @@
+# Everything in the cluster, throwaway credentials: used by CI and for a local trial.
+secrets:
+  HARNESS_API_TOKEN: local-trial-token
+postgresql:
+  enabled: true
+  password: local-trial
+  storage: 1Gi
+redis:
+  enabled: true
+  password: local-trial
+  storage: 1Gi
+persistence:
+  size: 2Gi
+worker:
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+  sandbox:
+    installProfile: true

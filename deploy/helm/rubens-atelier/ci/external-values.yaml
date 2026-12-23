@@ -1,0 +1,11 @@
+# Production shape: managed databases, a Secret from outside, ingress.
+existingSecret: atelier-secrets
+api:
+  replicas: 2
+persistence:
+  accessMode: ReadWriteMany
+ingress:
+  enabled: true
+  className: nginx
+  host: atelier.example.com
+  tlsSecretName: atelier-tls
