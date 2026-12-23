@@ -52,6 +52,8 @@ celery_app.conf.update(
 )
 if settings.workspace_ttl_hours:
     celery_app.conf.beat_schedule["prune-workspaces"] = {"task": "harness.prune_workspaces", "schedule": 3600}
+if settings.notify_webhook_url:
+    celery_app.conf.beat_schedule["deliver-webhooks"] = {"task": "harness.deliver_webhooks", "schedule": 10}
 if settings.issue_repos:
     celery_app.conf.beat_schedule["poll-issues"] = {
         "task": "harness.poll_issues",
@@ -61,9 +63,14 @@ if settings.issue_repos:
 
 @worker_process_init.connect
 def _scrub_secrets(**_):
-    # Settings are already loaded; drop the GitHub credentials from the env the agent's
+    # Settings are already loaded; drop the harness's own credentials from the env the agent's
     # subprocesses (Claude Code, its Bash tool, verify commands) inherit.
-    for name in ("HARNESS_GITHUB_TOKEN", "HARNESS_GITHUB_APP_PRIVATE_KEY"):
+    for name in (
+        "HARNESS_GITHUB_TOKEN",
+        "HARNESS_GITHUB_APP_PRIVATE_KEY",
+        "HARNESS_NOTIFY_WEBHOOK_URL",
+        "HARNESS_NOTIFY_WEBHOOK_SECRET",
+    ):
         os.environ.pop(name, None)
 
 
@@ -226,6 +233,13 @@ def poll_checks(item_ids: list[str] | None = None) -> list:
     from .checks import poll_checks as poll
 
     return asyncio.run(_with_engine(lambda engine, _store: poll(engine, item_ids=item_ids)))
+
+
+@celery_app.task(name="harness.deliver_webhooks")
+def deliver_webhooks() -> int:
+    from .notify import deliver
+
+    return asyncio.run(_with_engine(lambda engine, _store: deliver(engine.db)))
 
 
 @celery_app.task(name="harness.reap_orphans")

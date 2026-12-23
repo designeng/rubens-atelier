@@ -9,6 +9,7 @@ what the factory is about: projects, the work graph, and the history of every st
   artifacts         what steps hand to each other (implementation summary, review, human notes)
   human_requests    the inbox: decisions the workflow is waiting for
   item_events       every state change, for the board and for loop guards
+  webhook_deliveries  events for the outgoing webhook and their delivery
   task_transcripts  a finished run's harness task and event stream, kept after Redis expires them
   notes             project memory: lessons agents propose and people approve, put into later prompts
 
@@ -211,6 +212,22 @@ class Note(Base):
     origin_note_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class WebhookDelivery(Base):
+    """Outbox of the outgoing webhook (see notify.py). The payload is a snapshot, with no link to
+    the item: the event is still delivered if the item is deleted meanwhile."""
+
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    payload: Mapped[dict[str, Any]]
+    attempts: Mapped[int] = mapped_column(default=0)
+    # None = nothing more to do: delivered, or given up (`delivered_at` is None then).
+    next_attempt_at: Mapped[datetime | None] = mapped_column(index=True)
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    delivered_at: Mapped[datetime | None]
 
 
 class Database:

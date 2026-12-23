@@ -244,6 +244,41 @@ Push идёт в ветку с PR, а не в `main`: production-готовно�
 
 Доставки проверяются по HMAC в `X-Hub-Signature-256`, а не по API-токену; событие лишь запускает перепроверку через GitHub и само ничего не решает. Без секрета endpoint отвечает 404.
 
+## Исходящий webhook
+
+Фабрика может сама сообщать другой системе (чат-боту, автоматизации, другому агенту), что story ждёт человека или завершилась, и следить за доской не нужно:
+
+1. Задайте `HARNESS_NOTIFY_WEBHOOK_URL` и `HARNESS_NOTIFY_WEBHOOK_SECRET` (`openssl rand -base64 32`; без секрета сервисы не запустятся).
+2. Перезапустите api, worker и beat.
+
+| Событие | Когда |
+|---|---|
+| `item.waiting` | во входящих появился запрос: у planner'а вопросы, PR ждёт merge, workflow застрял |
+| `item.succeeded` | story завершена: PR влит, уроки (если есть) записаны |
+| `item.failed`, `item.cancelled` | story закончилась без merge |
+
+```json
+{
+  "type": "item.waiting",
+  "timestamp": "2026-12-24T12:00:00+00:00",
+  "data": {
+    "project": {"id": "…", "slug": "app", "repo": "acme/app"},
+    "item": {"id": "…", "kind": "story", "title": "Add greeting", "state": "awaiting_merge", "version": 9, "pr_url": "https://github.com/acme/app/pull/7"},
+    "from_state": "merge",
+    "verdict": "manual",
+    "actor": "engine",
+    "request": {"id": "…", "question": "The PR is open. …", "options": ["merged", "update", "rework", "abandon"]}
+  }
+}
+```
+
+В остальных событиях `request` равен `null`. Ответить на запрос можно на доске, через API или MCP-инструментом `answer_request` по его `id`.
+
+- **Подпись.** Запросы следуют [Standard Webhooks](https://www.standardwebhooks.com) (`webhook-id`, `webhook-timestamp`, `webhook-signature`), поэтому их проверяют готовые библиотеки с тем же секретом.
+- **Доставка.** Как минимум один раз, обычно в пределах 10 секунд. Событие сохраняется в одной транзакции со сменой состояния, поэтому при падении процесса не теряется. Если за 10 секунд не пришёл ответ 2xx, будет ещё 7 попыток примерно за 22 часа. Каждую неудачу worker пишет в лог, а таблица `webhook_deliveries` в Postgres хранит результат 7 дней.
+- **Повторы и порядок.** Одно событие может прийти дважды (с тем же `webhook-id`), а события могут прийти не по порядку: сравнивайте `item.version`, он растёт с каждой сменой состояния.
+- **Охват.** Один URL на все проекты. Сообщается только об item'ах доски, но не о запусках через `/tasks` и `/issues/run`. Тело запроса именно такое, поэтому для Slack или Telegram нужен небольшой адаптер.
+
 ## Безопасность
 
 У агента есть Bash, а текст issue может прийти от постороннего человека. Учитывайте следующее:

@@ -18,6 +18,7 @@ from datetime import timedelta
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 
+from . import notify
 from .config import settings
 from .db import Artifact, Database, HumanRequest, ItemEvent, Note, Run, TaskTranscript, WorkItem, aware, new_id, utcnow
 from .scheduler import Scheduler
@@ -328,10 +329,16 @@ class Engine:
             .values(answer="superseded", answered_by=actor, answered_at=utcnow())
             .execution_options(synchronize_session=False)
         )
+        request = None
         if st.human:
-            s.add(
-                HumanRequest(item_id=item.id, version=version + 1, state=target, question=st.human, options=st.options)
+            request = HumanRequest(
+                id=new_id(), item_id=item.id, version=version + 1, state=target, question=st.human, options=st.options
             )
+            s.add(request)
+        await notify.record(
+            s, item, st, state=target, version=version + 1, from_state=from_state, verdict=verdict, actor=actor,
+            request=request,
+        )
         await s.commit()
         item.state, item.version = target, version + 1
         log.info("item %s: %s -[%s]-> %s", item.id, from_state, verdict, target)

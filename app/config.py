@@ -1,15 +1,23 @@
+import base64
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def webhook_key(secret: str) -> bytes:
+    """The HMAC key of a Standard Webhooks secret: base64, with or without the `whsec_` prefix."""
+    return base64.b64decode(secret.removeprefix("whsec_"), validate=True)
 
 
 class Settings(BaseSettings):
     # The runner blanks HARNESS_* for agents (the SDK can only override env vars, not delete
     # them), so an empty variable must behave as unset.
     model_config = SettingsConfigDict(
-        env_prefix="HARNESS_", env_file=".env", extra="ignore", env_ignore_empty=True
+        env_prefix="HARNESS_", env_file=".env", extra="ignore", env_ignore_empty=True,
+        hide_input_in_errors=True,  # a validation error would print tokens into the logs
     )
 
     redis_url: str = "redis://localhost:6379/0"
@@ -41,6 +49,10 @@ class Settings(BaseSettings):
     github_webhook_secret: str = ""
     # Polling with webhooks on: catches lost deliveries and time-based verdicts (no_checks, timeout).
     checks_fallback_poll_seconds: int = 300
+    # Outgoing webhook (see app/notify.py): POSTed to when a story waits for a person or finishes.
+    # Empty = off. Signed with the secret (base64, e.g. `openssl rand -base64 32`), which is required.
+    notify_webhook_url: str = ""
+    notify_webhook_secret: str = ""
     # Bearer token for the HTTP API. Empty = only requests from this machine (loopback client,
     # loopback Host, no foreign Origin) are accepted: enough for local dev, set it anywhere else.
     api_token: str = ""
@@ -130,6 +142,19 @@ class Settings(BaseSettings):
     issue_poll_seconds: int = 300
     # Default verify command for issue tasks when the request doesn't set one.
     issue_verify_command: str = ""
+
+    @model_validator(mode="after")
+    def _check_notify_webhook(self) -> "Settings":
+        if self.notify_webhook_url:
+            try:
+                key = webhook_key(self.notify_webhook_secret)
+            except ValueError:
+                key = b""
+            if not key:
+                raise ValueError(
+                    "HARNESS_NOTIFY_WEBHOOK_URL needs HARNESS_NOTIFY_WEBHOOK_SECRET in base64 (openssl rand -base64 32)"
+                )
+        return self
 
 
 settings = Settings()
