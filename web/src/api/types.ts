@@ -380,6 +380,15 @@ export interface WorkspaceQueued {
 
 export type Permissions = Record<string, "approve" | "deny">;
 
+// Whom an employee's mailbox may answer and how; see MailRules in app/connectors/mail.py.
+export interface MailRules {
+  allowed: string[];
+  blocked: string[];
+  skip_automated: boolean;
+  daily_limit: number | null;
+  signature: string;
+}
+
 export interface EmployeeIn {
   slug: string;
   name: string;
@@ -387,6 +396,8 @@ export interface EmployeeIn {
   instructions: string;
   connectors: string[];
   permissions: Permissions;
+  // By connector. In a PATCH it replaces those of the connectors named, the others stay.
+  settings?: { mail?: MailRules };
   model: string | null;
 }
 
@@ -403,7 +414,7 @@ export interface EmployeeOut extends EmployeeIn {
 export interface EmployeeOptions {
   roles: string[];
   // `writes`: the tools that change things, as `permissions` name them.
-  connectors: { name: string; tools: Record<string, string>; writes: string[] }[];
+  connectors: { name: string; tools: Record<string, string>; writes: string[]; configurable: boolean }[];
 }
 
 export type ActionStatus =

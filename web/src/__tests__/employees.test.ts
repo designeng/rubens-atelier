@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createClient } from "../api/client";
 import type { Board, ItemOut, ScheduleOut } from "../api/types";
-import { daysText, mayPropose, needsDecision, nextRun, receiptText, slugOf, whenText, workload } from "../employees";
+import { daysText, mayPropose, needsDecision, nextRun, receiptText, senderList, slugOf, whenText, workload } from "../employees";
 
 describe("virtual employees", () => {
   it("names days and times", () => {
@@ -11,6 +11,11 @@ describe("virtual employees", () => {
     const s = { time: "09:00", weekdays: [0], at: null, timezone: "Europe/Berlin" };
     expect(whenText(s)).toBe("09:00 Mon (Europe/Berlin)");
     expect(whenText({ ...s, at: "2027-01-01T09:00:00Z" })).toContain("once");
+  });
+
+  it("reads a list of senders however it was typed", () => {
+    expect(senderList(" bob@example.com,\nexample.org;  eve@x.com\n\n")).toEqual(["bob@example.com", "example.org", "eve@x.com"]);
+    expect(senderList("  ")).toEqual([]);
   });
 
   it("asks a person about pending and unknown actions only", () => {

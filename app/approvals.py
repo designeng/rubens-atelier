@@ -30,7 +30,7 @@ import hashlib
 import json
 import logging
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -73,6 +73,7 @@ MAX_ARGS = 12_000  # characters of JSON: a person has to read all of it
 MAX_PENDING = 10  # per task or chat
 BEGIN_WITHIN = timedelta(hours=1)  # an approval is not carried out long after it was given
 TOOL_TIMEOUT_SECONDS = 30
+LIMIT_WINDOW = timedelta(hours=24)  # for tools with a daily limit
 STALE = timedelta(seconds=TOOL_TIMEOUT_SECONDS + 60)  # executing for longer: its process is gone
 RECHECK = timedelta(minutes=2)  # an unknown outcome is looked up for this long, if the tool can
 LOST = timedelta(seconds=15)  # approved for longer: whoever was to run it is gone
@@ -314,10 +315,13 @@ def _decided(action: EmployeeAction) -> DecisionError:
 # Carrying out (called by toolbox.execute)
 
 
-async def begin(db: Database, action_id: str, refusal: str | None) -> tuple[EmployeeAction, str, str] | None:
+async def begin(
+    db: Database, action_id: str, refusal: str | None, limit: Callable[[str, Employee], int | None] | None = None
+) -> tuple[EmployeeAction, str, Employee] | None:
     """Claim an approved action: from here on it is this caller's to run, once. Returns it with the
-    slugs of its project and employee. None: it isn't to be run (any more).
-    `refusal`: why this process can't run it; it fails then, as it does if it may not run any more."""
+    slug of its project and with its employee. None: it isn't to be run (any more).
+    `refusal`: why this process can't run it; it fails then, as it does if it may not run any more.
+    `limit`: how many of its kind the employee may have carried out in a day, given the project's slug."""
     async with db.session() as s:
         action = await _locked(s, action_id)
         if action.status != APPROVED:
@@ -326,12 +330,16 @@ async def begin(db: Database, action_id: str, refusal: str | None) -> tuple[Empl
             await _expire(s, action)
             await s.commit()
             return None
-        employee = await s.get_one(Employee, action.employee_id)
+        # Locked, so that two actions can't both take the last place under a daily limit.
+        employee = await s.get_one(Employee, action.employee_id, with_for_update={"key_share": True})
         project = await s.get_one(Project, action.project_id)
         if not permitted(employee, name_of(action)):
             refusal = "the employee is no longer allowed to use this tool"
         elif digest_of(action.connector, action.tool, action.args) != action.digest:
             refusal = "the arguments are not the ones that were approved"
+        if not refusal and limit and (most := limit(project.slug, employee)) is not None:
+            if await _carried_out(s, action) >= most:
+                refusal = f"nothing was done: the limit of {most} in 24 hours for {name_of(action)} is reached"
         if refusal:
             if await _move(s, action, (APPROVED,), status=FAILED, result=refusal, finished_at=utcnow()):
                 await _announce(s, action)
@@ -341,7 +349,19 @@ async def begin(db: Database, action_id: str, refusal: str | None) -> tuple[Empl
     if refusal:
         log.error("action %s not carried out: %s", action.id, refusal)
         return None
-    return action, project.slug, employee.slug
+    return action, project.slug, employee
+
+
+async def _carried_out(s: AsyncSession, action: EmployeeAction) -> int:
+    """How many of the same kind the employee has had carried out lately, or may have."""
+    query = select(func.count()).select_from(EmployeeAction).where(
+        EmployeeAction.employee_id == action.employee_id,
+        EmployeeAction.connector == action.connector,
+        EmployeeAction.tool == action.tool,
+        EmployeeAction.status.in_((EXECUTING, DONE, UNKNOWN)),
+        EmployeeAction.started_at > utcnow() - LIMIT_WINDOW,
+    )
+    return await s.scalar(query) or 0
 
 
 async def finish(

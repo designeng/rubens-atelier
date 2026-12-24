@@ -13,12 +13,15 @@ the agent, so it can confine itself to that project's data whatever the agent as
 A tool with effect="write" is never run by the agent: its call becomes an action that a person
 approves and the harness runs, once (see app/approvals.py). An employee may propose only the ones
 its permissions name.
+
+A connector may let every employee be set up differently: it declares `settings_model`, the board and
+the API check an employee's settings against it, and the tools get them with the Scope.
 """
 
 import importlib
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -40,6 +43,8 @@ class Scope:
     project: str  # slug
     employee: str  # slug
     action: str = ""  # id of the action a writing tool is called for; "" while it is only being proposed
+    # The employee's settings for this connector, as `settings_model` dumps them; {} = never set.
+    settings: dict[str, Any] = field(default_factory=dict, repr=False)  # repr: scopes get logged
 
 
 @dataclass(frozen=True)
@@ -70,12 +75,17 @@ class Tool:
     check: Callable[[Scope, dict[str, Any]], Awaitable[None]] | None = None
     # looks up whether an action of unknown outcome was carried out: what proves it, or None if nothing does.
     verify: Callable[[Scope, dict[str, Any]], Awaitable[str | Effect | None]] | None = None
+    # completes the arguments before they are recorded, so that a person approves them as they will be used;
+    prepare: Callable[[Scope, dict[str, Any]], dict[str, Any]] | None = None
+    # how many actions of this tool the employee may have carried out in 24 hours, None = no limit.
+    daily_limit: Callable[[Scope], int | None] | None = None
 
 
 class Connector(Protocol):
     name: str  # stored with the employees that use it: renaming takes it away from them
     secret_env: Sequence[str]  # variables to drop from the environment agents' processes inherit
     tools: Sequence[Tool]
+    # Optional, not every connector has it: `settings_model: type[pydantic.BaseModel]`, every field with a default.
 
 
 def load(names: Iterable[str]) -> dict[str, Connector]:

@@ -45,6 +45,9 @@ export const dateTime = (iso: string | null): string =>
 export const slugOf = (name: string): string =>
   name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
 
+/** Addresses and domains typed one per line, or separated by commas. */
+export const senderList = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
+
 /** The writing tools the employee may propose to use; a person approves every use. */
 export const mayPropose = (e: Pick<EmployeeOut, "permissions">): string[] =>
   Object.entries(e.permissions).filter(([, v]) => v === "approve").map(([tool]) => tool);

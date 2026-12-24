@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import type { EmployeeOptions, EmployeeOut } from "../../api/types";
+import type { EmployeeOptions, EmployeeOut, MailRules } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
 import { mayPropose, slugOf } from "../../employees";
 import AppDialog from "../ui/AppDialog.vue";
 import Field from "../ui/Field.vue";
+import MailRulesFields from "./MailRulesFields.vue";
 
 // Adds an employee, or edits the one it was opened with.
 const props = defineProps<{ options: EmployeeOptions }>();
@@ -20,6 +21,10 @@ const instructions = ref("");
 const connectors = ref<string[]>([]);
 const allowed = ref<string[]>([]); // writing tools it may propose
 const model = ref("");
+const noRules = (): MailRules => ({ allowed: [], blocked: [], skip_automated: true, daily_limit: null, signature: "" });
+const mail = ref<MailRules>(noRules());
+
+const hasMail = computed(() => connectors.value.includes("mail") && props.options.connectors.some((c) => c.name === "mail" && c.configurable));
 
 const writes = computed(() => props.options.connectors.filter((c) => connectors.value.includes(c.name)).flatMap((c) => c.writes));
 const toolHint = (tool: string) => {
@@ -37,6 +42,7 @@ function open(e: EmployeeOut | null) {
   connectors.value = [...(e?.connectors ?? [])];
   allowed.value = e ? mayPropose(e) : [];
   model.value = e?.model ?? "";
+  mail.value = { ...noRules(), ...e?.settings?.mail };
   dlg.value?.showModal();
   nextTick(() => document.getElementById("eName")?.focus());
 }
@@ -56,6 +62,8 @@ async function save() {
       connectors: connectors.value,
       permissions: Object.fromEntries(writes.value.map((t) => [t, allowed.value.includes(t) ? "approve" : "deny"] as const)),
       model: model.value || null,
+      // Left out when there is no mailbox to set up: rules saved earlier stay.
+      ...(hasMail.value && { settings: { mail: mail.value } }),
     };
     if (editing.value) await b.api.updateEmployee(editing.value.id, fields);
     else await b.api.createEmployee(b.slug.value, { slug: slug.value.trim(), ...fields });
@@ -115,6 +123,7 @@ defineExpose({ open });
           <span>{{ t }} <span class="hint">{{ toolHint(t) }}</span></span>
         </label>
       </fieldset>
+      <MailRulesFields v-if="hasMail" :key="editing?.id ?? ''" :rules="mail" />
     </form>
     <template #footer>
       <span class="err" role="alert">{{ err }}</span>

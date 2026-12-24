@@ -75,7 +75,8 @@ def mail(monkeypatch):
 
 async def call(ref: EmployeeRef, name: str, args: dict) -> str:
     """What the agent reads after calling the tool, by the handlers its MCP servers are made of."""
-    scope, (connector, tool) = Scope(ref.project, ref.slug), name.split(".")
+    connector, tool = name.split(".")
+    scope = Scope(ref.project, ref.slug, settings=ref.settings.get(connector, {}))
     if name == "actions.withdraw":
         handler = toolbox._withdrawal(ref.origin).handler
     else:
