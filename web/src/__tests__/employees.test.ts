@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createClient } from "../api/client";
-import type { Board, ItemOut, ScheduleOut } from "../api/types";
-import { daysText, mayPropose, needsDecision, nextRun, receiptText, senderList, slugOf, whenText, workload } from "../employees";
+import type { ActionOut, ActionStatus, Board, ItemOut, ScheduleOut } from "../api/types";
+import { daysText, mayPropose, needsDecision, nextRun, receiptText, senderList, slugOf, unsettledActions, whenText, workload } from "../employees";
 
 describe("virtual employees", () => {
   it("names days and times", () => {
@@ -21,6 +21,12 @@ describe("virtual employees", () => {
 
   it("asks a person about pending and unknown actions only", () => {
     expect((["pending", "unknown", "approved", "done"] as const).filter((status) => needsDecision({ status }))).toEqual(["pending", "unknown"]);
+  });
+
+  it("finds the actions of a task that accepting it would leave undecided", () => {
+    const a = (id: string, item_id: string | null, status: ActionStatus) => ({ id, item_id, status }) as ActionOut;
+    const all = [a("1", "t", "pending"), a("2", "t", "done"), a("3", "other", "pending"), a("4", "t", "unknown"), a("5", null, "pending")];
+    expect(unsettledActions("t", all).map((x) => x.id)).toEqual(["1", "4"]);
   });
 
   it("says what a receipt proves, and when it proves less", () => {

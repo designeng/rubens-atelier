@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import type { ArtifactOut, RequestOut } from "../../api/types";
+import type { ActionOut, ArtifactOut, RequestOut } from "../../api/types";
+import { ACTION_LABEL } from "../../employees";
 import Icon from "../ui/Icon.vue";
 
 // What needs a person right now: the open request with its options, else the latest error.
-const props = defineProps<{ request: RequestOut | null; latestError?: ArtifactOut; attention?: string; busy: boolean }>();
+const props = defineProps<{
+  request: RequestOut | null;
+  latestError?: ArtifactOut;
+  attention?: string;
+  busy: boolean;
+  unsettled: ActionOut[]; // the task's actions that still wait for a person
+  actionsHref: string;
+}>();
 const emit = defineEmits<{ answer: [requestId: string, option: string, comment: string] }>();
 
 // Polling replaces the item every 5 s; the comment survives as long as the request is the same.
@@ -23,6 +31,15 @@ const optionClass = (o: string, n: number) => (/abandon|cancel|reject|give up/i.
     <h3 id="dDecision" class="decision-title"><Icon name="alert" /> Decision needed</h3>
     <p class="decision-q">{{ request.question }}</p>
     <pre v-if="latestError" class="error">{{ latestError.content }}</pre>
+    <div v-if="unsettled.length" class="unsettled" role="alert">
+      <p><b>Accepting doesn't approve the employee's actions.</b> Nothing below is done by it:</p>
+      <ul>
+        <li v-for="a in unsettled" :key="a.id">
+          <span class="mono">{{ a.connector }}.{{ a.tool }}</span> · {{ ACTION_LABEL[a.status].label }}
+        </li>
+      </ul>
+      <a :href="actionsHref">Open Actions</a>
+    </div>
     <label for="dComment" class="sr-only">Comment for the next agent</label>
     <textarea id="dComment" v-model="comment" rows="3" placeholder="Comment for the next agent (optional)"></textarea>
     <div class="row">
@@ -68,6 +85,16 @@ const optionClass = (o: string, n: number) => (/abandon|cancel|reject|give up/i.
 }
 .decision-q {
   margin: 0;
+}
+.unsettled {
+  padding: var(--s3);
+  background: var(--danger-subtle);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  border-radius: var(--r-md);
+}
+.unsettled p,
+.unsettled ul {
+  margin: 0 0 var(--s2);
 }
 .decision textarea {
   width: 100%;
