@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 Kind = Literal["epic", "story", "task"]
 # Board columns, derived from the kind of the item's current state.
@@ -22,7 +22,9 @@ ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 
 class ProjectIn(BaseModel):
     slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
-    repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
+    repo: str | None = Field(
+        default=None, pattern=r"^[\w.-]+/[\w.-]+$", description="null = no repository: only employees work here"
+    )
     base_branch: str | None = None
     verify_command: str | None = None
     installation_id: int | None = Field(default=None, description="GitHub App installation granting access to repo")
@@ -50,7 +52,7 @@ class ProjectPatch(BaseModel):
 class ProjectOut(Orm):
     id: str
     slug: str
-    repo: str
+    repo: str | None
     base_branch: str | None
     verify_command: str | None
     installation_id: int | None
@@ -66,6 +68,7 @@ class ItemIn(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     body: str = ""
     workflow: str = "story"
+    employee: str | None = Field(default=None, description="Slug of the employee to do it; workflow defaults to duty")
     parent_id: str | None = None
     issue: int | None = Field(default=None, ge=1, description="GitHub issue the PR should close")
     priority: int = Field(default=0, ge=-100, le=100, description="Higher is scheduled first")
@@ -77,6 +80,12 @@ class ItemIn(BaseModel):
     )
     start: bool = Field(default=False, description="Start now; refused while a blocker has not succeeded")
     auto_start: bool = Field(default=False, description="Start by itself once every blocker has succeeded")
+
+    @model_validator(mode="after")
+    def _employee_workflow(self) -> "ItemIn":
+        if self.employee and "workflow" not in self.model_fields_set:
+            self.workflow = "duty"
+        return self
 
 
 class EpicIn(BaseModel):
@@ -135,6 +144,7 @@ class ItemOut(Orm):
     kind: str
     title: str
     workflow: str
+    employee_id: str | None = None
     state: str | None
     version: int
     branch: str | None

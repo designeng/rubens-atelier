@@ -1,0 +1,35 @@
+name: duty
+description: >-
+  One task for a virtual employee: it works with its connectors, asks when it needs a decision,
+  and a person accepts the result or sends it back. No repository is involved.
+employee: true
+initial: work
+
+states:
+  work:
+    agent: employee
+    effort: medium
+    verdicts: [done, needs_clarification]
+    resume: true
+    max_visits: 6
+    on_exhausted: needs_human
+    next: {done: accept, needs_clarification: clarify, turn_limit: work, error: needs_human}
+
+  clarify:
+    human: The employee has questions (see the employee artifact). Answer them in the comment.
+    options: [answered, abandon]
+    next: {answered: work, abandon: cancelled}
+
+  accept:
+    human: The result is ready (see the employee artifact). Accept it, or send it back with a comment.
+    options: [accept, rework, abandon]
+    next: {accept: done, rework: work, abandon: cancelled}
+
+  needs_human:
+    human: The employee is stuck (see the latest artifacts). Retry with a comment, or abandon.
+    options: [retry, abandon]
+    next: {retry: work, abandon: cancelled}
+
+  done: {terminal: succeeded}
+  failed: {terminal: failed}
+  cancelled: {terminal: cancelled}

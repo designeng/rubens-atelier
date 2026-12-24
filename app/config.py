@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # Channels that write to people about the same events (JSON list; see app/channels/): "whatsapp",
     # "telegram" or a dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
     notify_channels: list[str] = []
+    # Connectors virtual employees may be given (JSON list; see app/connectors/): "knowledge" or a
+    # dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
+    connectors: list[str] = []
     # Bearer token for the HTTP API. Empty = only requests from this machine (loopback client,
     # loopback Host, no foreign Origin) are accepted: enough for local dev, set it anywhere else.
     api_token: str = ""

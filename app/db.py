@@ -3,7 +3,8 @@
 Redis keeps what is short-lived (queue, agent event streams, leases); this keeps
 what the factory is about: projects, the work graph, and the history of every step.
 
-  projects          tenants: one repo each, with its own verify command
+  projects          tenants: one repo each, with its own verify command; without a repo only employees work there
+  employees         virtual employees of a project: role, instructions, connectors, model
   work_items        epics / stories / tasks; `state` + `version` drive the workflow engine
   runs              one agent step of an item: which state, which harness task, which verdict
   artifacts         what steps hand to each other (implementation summary, review, human notes)
@@ -54,7 +55,7 @@ class Project(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
-    repo: Mapped[str] = mapped_column(String(200))  # GitHub owner/name
+    repo: Mapped[str | None] = mapped_column(String(200))  # GitHub owner/name; None = only employees work here
     base_branch: Mapped[str | None] = mapped_column(String(200))  # default: the repo's default branch
     verify_command: Mapped[str | None] = mapped_column(Text)
     # GitHub App installation that grants access to `repo`; None = the server-wide token.
@@ -70,6 +71,25 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class Employee(Base):
+    """A virtual employee (see employees.py): an agent with a role of its own that takes a project's
+    tasks through an `employee` workflow. It is never deleted, only made inactive: its tasks stay."""
+
+    __tablename__ = "employees"
+    __table_args__ = (UniqueConstraint("project_id", "slug"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    slug: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(64))  # prompts/employees/<role>.md
+    instructions: Mapped[str] = mapped_column(Text, default="")  # added to the role's
+    connectors: Mapped[list[str]] = mapped_column(default=list)  # names from HARNESS_CONNECTORS
+    model: Mapped[str | None] = mapped_column(String(100))  # None = the workflow state's or the default
+    active: Mapped[bool] = mapped_column(default=True)  # False: its tasks can't be started
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class WorkItem(Base):
     __tablename__ = "work_items"
 
@@ -80,6 +100,8 @@ class WorkItem(Base):
     title: Mapped[str] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(Text, default="")
     workflow: Mapped[str] = mapped_column(String(64))
+    # Who does it, for `employee` workflows; None for the others.
+    employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), index=True)
     # None = backlog (not started). Otherwise a state of `workflow`.
     state: Mapped[str | None] = mapped_column(String(64), index=True)
     # Bumped on every transition; steps and answers carry the version they were created
@@ -200,6 +222,8 @@ class Note(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    # Whose memory it is; None = the whole project's.
+    employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), index=True)
     title: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text)
     # Free-form labels (language, area, kind of lesson); copying between projects selects by them.

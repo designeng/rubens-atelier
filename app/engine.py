@@ -20,7 +20,21 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 
 from . import notify
 from .config import settings
-from .db import Artifact, Database, HumanRequest, ItemEvent, Note, Run, TaskTranscript, WorkItem, aware, new_id, utcnow
+from .db import (
+    Artifact,
+    Database,
+    Employee,
+    HumanRequest,
+    ItemEvent,
+    Note,
+    Project,
+    Run,
+    TaskTranscript,
+    WorkItem,
+    aware,
+    new_id,
+    utcnow,
+)
 from .scheduler import Scheduler
 from .store import TaskStore
 from .workflow import DONE, State, Workflow
@@ -89,9 +103,26 @@ class Engine:
                     raise EngineError("external author: confirmation required")
                 item.source = {**source, "external_confirmed": True}
             wf = self.workflow(item.workflow)
+            await self.check_assignee(s, item)
             if waiting := await self.unfinished_blockers(s, item):
                 raise EngineError(f"blocked by: {', '.join(waiting)}")
             return await self._enter(s, item, wf, wf.initial, None, actor)
+
+    async def check_assignee(self, s, item: WorkItem) -> None:
+        """Raise unless somebody can do the item: an active employee of its project for an `employee`
+        workflow, the project's repository (and no employee) for the others."""
+        wf = self.workflow(item.workflow)
+        if not wf.employee:
+            if item.employee_id:
+                raise EngineError(f"workflow {wf.name!r} is not for employees")
+            if not (await s.get_one(Project, item.project_id)).repo:
+                raise EngineError(f"workflow {wf.name!r} needs a repository, and the project has none")
+            return
+        employee = await s.get(Employee, item.employee_id) if item.employee_id else None
+        if employee is None or employee.project_id != item.project_id:
+            raise EngineError(f"workflow {wf.name!r} needs an employee of the project")
+        if not employee.active:
+            raise EngineError(f"employee {employee.slug!r} is inactive")
 
     def states_where(self, pred: Callable[[State], bool]) -> ColumnElement[bool] | None:
         """SQL condition: the item's (workflow, state) is a state of its workflow that satisfies

@@ -51,6 +51,12 @@ def _create_pre_alembic(conn, *, drop: str | None = None) -> None:
         legacy.tables[name]._columns.remove(legacy.tables[name].c.budget_usd)  # added by migration 0003
     legacy.tables["work_items"]._columns.remove(legacy.tables["work_items"].c.lean_context)  # migration 0004
     legacy.remove(legacy.tables["notes"])  # migration 0005
+    items = legacy.tables["work_items"]  # migration 0013
+    items.constraints -= {fk.constraint for fk in items.c.employee_id.foreign_keys}
+    items.indexes -= {i for i in items.indexes if "employee_id" in i.columns}
+    items._columns.remove(items.c.employee_id)
+    legacy.remove(legacy.tables["employees"])
+    legacy.tables["projects"].c.repo.nullable = False
     legacy.tables["runs"]._columns.remove(legacy.tables["runs"].c.model)  # migration 0006
     for column in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "context_tokens",
                    "failed_tools"):

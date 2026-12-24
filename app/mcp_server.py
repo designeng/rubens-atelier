@@ -124,7 +124,7 @@ async def list_projects() -> list[dict]:
 @mcp.tool(annotations=WRITE)
 async def create_project(
     slug: str,
-    repo: str,
+    repo: str | None = None,
     base_branch: str | None = None,
     verify_command: str | None = None,
     auto_merge: bool = False,
@@ -133,7 +133,8 @@ async def create_project(
     budget_usd: float | None = None,
     installation_id: int | None = None,
 ) -> dict:
-    """Create a project. `slug` is lowercase letters, digits and dashes; `repo` is "owner/name".
+    """Create a project. `slug` is lowercase letters, digits and dashes; `repo` is "owner/name";
+    without one the project is for virtual employees only (create_employee).
     `verify_command` (e.g. "make test") is run after each implementer step. `merge_without_ci` lets auto_merge
     merge a PR no CI check reported on; `scope_check` shows the reviewer where a change leaves its plan."""
     body = {
@@ -169,6 +170,36 @@ async def import_issues(project: str) -> dict:
     already have a story are skipped."""
     result = await _call("POST", f"/projects/{project}/import-issues")
     return {"imported": [_card(i) for i in result["imported"]], "skipped": result["skipped"]}
+
+
+# Virtual employees
+
+
+@mcp.tool(annotations=READ)
+async def list_employees(project: str) -> dict:
+    """The project's virtual employees, and what a new one can be given: roles and connectors."""
+    return {
+        "employees": await _call("GET", f"/projects/{project}/employees"),
+        "options": await _call("GET", "/employees/options"),
+    }
+
+
+@mcp.tool(annotations=WRITE)
+async def create_employee(
+    project: str,
+    slug: str,
+    name: str,
+    role: str,
+    instructions: str = "",
+    connectors: list[str] = [],
+    model: str | None = None,
+) -> dict:
+    """Add a virtual employee, an agent that does tasks without a repository. `role` and `connectors`
+    are from list_employees' `options`; connectors are its only tools. Give it work with
+    create_item(employee=slug): it asks in the inbox when unsure, and a person accepts the result."""
+    body = {"slug": slug, "name": name, "role": role, "instructions": instructions,
+            "connectors": connectors, "model": model}
+    return await _call("POST", f"/projects/{project}/employees", json=body)
 
 
 # Board and stories
@@ -266,16 +297,18 @@ async def create_item(
     blocked_by: list[str] = [],
     start: bool = False,
     auto_start: bool = False,
+    employee: str | None = None,
 ) -> dict:
     """Create a story in the backlog; `start=True` also starts it. `priority` is -100..100 (Low -10,
     Normal 0, High 10, Urgent 50). `issue` links a GitHub issue the PR will close. `blocked_by`
     lists story ids of the same project that must succeed first. `auto_start=True` starts the story
     by itself as soon as all of them have succeeded (right away if they already have).
+    `employee` (a slug from list_employees) gives the task to a virtual employee instead of the coding agents.
     For several stories that depend on each other, use create_plan."""
     payload = {
         "title": title, "body": body, "kind": kind, "priority": priority, "parent_id": parent_id,
         "issue": issue, "model": model, "lean_context": lean_context, "budget_usd": budget_usd,
-        "blocked_by": blocked_by, "start": start, "auto_start": auto_start,
+        "blocked_by": blocked_by, "start": start, "auto_start": auto_start, "employee": employee,
     }
     return _card(await _call("POST", f"/projects/{project}/items", json=payload))
 

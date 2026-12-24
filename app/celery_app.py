@@ -14,7 +14,7 @@ from celery import Celery
 from celery.signals import worker_process_init, worker_ready, worker_shutdown
 from redis.asyncio import Redis
 
-from . import notify
+from . import notify, toolbox
 from .config import settings
 from .worker_heartbeat import Heartbeat
 
@@ -71,7 +71,7 @@ def _scrub_secrets(**_):
         "HARNESS_GITHUB_APP_PRIVATE_KEY",
         "HARNESS_NOTIFY_WEBHOOK_URL",
         "HARNESS_NOTIFY_WEBHOOK_SECRET",
-        *(name for c in notify.plugins for name in c.secret_env),
+        *(name for c in (*notify.plugins, *toolbox.plugins.values()) for name in c.secret_env),
     ):
         os.environ.pop(name, None)
 

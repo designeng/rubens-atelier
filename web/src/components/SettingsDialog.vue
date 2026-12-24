@@ -59,7 +59,7 @@ defineExpose({ open });
 <template>
   <AppDialog ref="dlg" title="Project settings" size="md">
     <p v-if="project" class="muted proj">
-      <b>{{ project.slug }}</b> · <a :href="`https://github.com/${project.repo}`" target="_blank" rel="noopener">{{ project.repo }}</a>
+      <b>{{ project.slug }}</b> · <span v-if="!project.repo">no repository</span><a v-else :href="`https://github.com/${project.repo}`" target="_blank" rel="noopener">{{ project.repo }}</a>
     </p>
     <form id="settingsForm" @submit.prevent="save">
       <Field label="Base branch" for="sBase" hint="Empty: the repository's default branch. Applies to new stories only.">
