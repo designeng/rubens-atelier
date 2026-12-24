@@ -168,6 +168,7 @@ class Settings(BaseSettings):
     issue_repos: list[str] = []
     issue_label: str = "agent"
     issue_poll_seconds: int = 300
+    mail_check_seconds: int = Field(default=60, ge=10)  # how often new mail is looked for, without a model
     # Default verify command for issue tasks when the request doesn't set one.
     issue_verify_command: str = ""
 

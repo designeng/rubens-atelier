@@ -8,9 +8,10 @@ describe("virtual employees", () => {
     expect(daysText([6, 5, 4, 3, 2, 1, 0])).toBe("every day");
     expect(daysText([0, 1, 2, 3, 4])).toBe("on weekdays");
     expect(daysText([4, 0])).toBe("Mon, Fri");
-    const s = { time: "09:00", weekdays: [0], at: null, timezone: "Europe/Berlin" };
+    const s = { time: "09:00", weekdays: [0], at: null, on_mail: false, timezone: "Europe/Berlin" };
     expect(whenText(s)).toBe("09:00 Mon (Europe/Berlin)");
     expect(whenText({ ...s, at: "2027-01-01T09:00:00Z" })).toContain("once");
+    expect(whenText({ ...s, on_mail: true })).toBe("on new mail");
   });
 
   it("reads a list of senders however it was typed", () => {

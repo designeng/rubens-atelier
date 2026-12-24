@@ -365,7 +365,7 @@ class EffectReceipt(Base):
 
 
 class Schedule(Base):
-    """Regular work of an employee (`time` on `weekdays`), or a single run (`at`)."""
+    """Regular work of an employee (`time` on `weekdays`), a single run (`at`), or one per new mail."""
 
     __tablename__ = "schedules"
 
@@ -379,6 +379,8 @@ class Schedule(Base):
     time: Mapped[str | None] = mapped_column(String(5))  # HH:MM in `timezone`
     weekdays: Mapped[list[int]] = mapped_column(JSON, default=list)  # 0 = Monday
     at: Mapped[datetime | None]
+    on_mail: Mapped[bool] = mapped_column(default=False, server_default=false())  # instead of times: new letters
+    mail_cursor: Mapped[str | None] = mapped_column(String(40))  # how far the mail has been looked at
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     budget_usd: Mapped[float] = mapped_column(default=1.0)  # of one run
     active: Mapped[bool] = mapped_column(default=True)
