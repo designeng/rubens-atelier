@@ -17,7 +17,7 @@ const formOpen = ref(false);
 const employee = ref("");
 const title = ref("");
 const body = ref("");
-const repeat = ref(true);
+const kind = ref<"repeat" | "once" | "mail">("repeat");
 const time = ref("09:00");
 const days = ref([0, 1, 2, 3, 4]);
 const at = ref("");
@@ -33,7 +33,11 @@ const chats = computed(() => {
 const nameOf = (id: string) => props.employees.find((e) => e.id === id)?.name ?? "";
 const chatOf = (id: string) => props.conversations.find((c) => c.id === id)?.contact ?? "a colleague";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-watch(employee, () => (target.value = ""));
+const hasMail = computed(() => !!active.value.find((e) => e.slug === employee.value)?.connectors.includes("mail"));
+watch(employee, () => {
+  target.value = "";
+  if (kind.value === "mail" && !hasMail.value) kind.value = "repeat";
+});
 
 async function guarded(work: () => Promise<unknown>) {
   busy.value = true;
@@ -58,7 +62,7 @@ function add() {
 
 const save = () =>
   guarded(async () => {
-    if (repeat.value && !days.value.length) throw new Error("Pick at least one day");
+    if (kind.value === "repeat" && !days.value.length) throw new Error("Pick at least one day");
     await b.api.createSchedule(b.slug.value, {
       employee: employee.value,
       title: title.value.trim(),
@@ -66,7 +70,11 @@ const save = () =>
       timezone: zone,
       conversation_id: target.value || null,
       budget_usd: budget.value,
-      ...(repeat.value ? { time: time.value, weekdays: days.value } : { at: new Date(at.value).toISOString() }),
+      ...(kind.value === "mail"
+        ? { on_mail: true }
+        : kind.value === "repeat"
+          ? { time: time.value, weekdays: days.value }
+          : { at: new Date(at.value).toISOString() }),
     });
     formOpen.value = false;
   });
@@ -128,11 +136,15 @@ function remove(s: ScheduleOut) {
         </select>
       </Field>
     </div>
-    <div class="row when" role="radiogroup" aria-label="How often">
-      <label class="check"><input v-model="repeat" type="radio" :value="true" /> Regularly</label>
-      <label class="check"><input v-model="repeat" type="radio" :value="false" /> Once</label>
+    <div class="row when" role="radiogroup" aria-label="When to run">
+      <label class="check"><input v-model="kind" type="radio" value="repeat" /> Regularly</label>
+      <label class="check"><input v-model="kind" type="radio" value="once" /> Once</label>
+      <label v-if="hasMail" class="check"><input v-model="kind" type="radio" value="mail" /> On new mail</label>
     </div>
-    <template v-if="repeat">
+    <p v-if="kind === 'mail'" class="muted small">
+      The mailbox is checked without a model. A run starts only for letters the employee's mailbox rules let in.
+    </p>
+    <template v-else-if="kind === 'repeat'">
       <div class="row days">
         <label v-for="(d, i) in WEEKDAYS" :key="d" class="check"><input v-model="days" type="checkbox" :value="i" /> {{ d }}</label>
       </div>

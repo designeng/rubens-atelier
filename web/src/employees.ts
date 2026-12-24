@@ -34,7 +34,8 @@ export function daysText(days: number[]): string {
   return [...days].sort((a, b) => a - b).map((d) => WEEKDAYS[d]).join(", ");
 }
 
-export function whenText(s: Pick<ScheduleOut, "time" | "weekdays" | "at" | "timezone">): string {
+export function whenText(s: Pick<ScheduleOut, "time" | "weekdays" | "at" | "timezone" | "on_mail">): string {
+  if (s.on_mail) return "on new mail";
   return s.at ? `once, ${dateTime(s.at)}` : `${s.time} ${daysText(s.weekdays)} (${s.timezone})`;
 }
 

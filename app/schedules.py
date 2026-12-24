@@ -1,4 +1,4 @@
-"""Schedules: work an employee gets at a set time, daily or once, without anybody asking.
+"""Schedules: work an employee gets without anybody asking: at a set time, daily or once, or on new mail.
 
 A schedule fires as a task on the board or, if it names a conversation, as a message the employee
 answers in that chat. Beat calls `tick` every few seconds. Firing claims the due time and stores the
@@ -6,8 +6,13 @@ task or message in one transaction, so a crash or a second beat can neither lose
 
 After an outage only the last missed run happens, late; if the next one is nearer than that one, it is
 skipped too. While agents are paused or a limit is reached nothing fires: the run stays due.
+
+A schedule `on_mail` has no times. Beat calls `check_mail`, which asks the mail connector, not a model, what
+has arrived since the schedule's `mail_cursor`, under the employee's own rules. The cursor moves in the same
+transaction that stores the run; while a run can't be started it stays, so the letters wait.
 """
 
+import asyncio
 import logging
 from datetime import UTC, datetime, time, timedelta
 from typing import Annotated
@@ -17,9 +22,11 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import func, select, update
 
+from . import toolbox
 from .board_api.deps import Db, _project
 from .board_api.schemas import Orm
-from .db import ChatMessage, Contact, Conversation, Employee, Schedule, WorkItem, aware, new_id, utcnow
+from .connectors import Scope, ToolError
+from .db import ChatMessage, Contact, Conversation, Employee, Project, Schedule, WorkItem, aware, new_id, utcnow
 from .engine import Engine
 
 log = logging.getLogger(__name__)
@@ -28,6 +35,8 @@ router = APIRouter()
 WORKFLOW = "duty"
 MAX_OPEN_TASKS = 3  # unfinished tasks of one schedule; more would only pile up unread
 MESSAGE_PREFIX = "schedule:"  # external_id of the chat messages schedules write
+MAIL = "mail"  # the connector `on_mail` schedules watch
+MAIL_TIMEOUT_SECONDS = 30
 
 
 # When
@@ -110,32 +119,117 @@ async def _fire(engine: Engine, schedule_id: str, now: datetime) -> bool:
             return False
         if skip:
             log.info("schedule %s skipped: %s", schedule.id, skip)
-        elif schedule.conversation_id:
-            s.add(
-                ChatMessage(
-                    conversation_id=schedule.conversation_id, direction="in", text=schedule.body or schedule.title,
-                    external_id=f"{MESSAGE_PREFIX}{schedule.id}:{due:%Y%m%dT%H%M%S}", created_at=now,
-                )
-            )
         else:
-            day = due.astimezone(ZoneInfo(schedule.timezone)).date()
-            s.add(
-                WorkItem(
-                    id=item_id, project_id=schedule.project_id, employee_id=schedule.employee_id, kind="task",
-                    workflow=WORKFLOW, title=f"{schedule.title[:280]} · {day:%d.%m.%Y}", body=schedule.body,
-                    budget_usd=schedule.budget_usd, auto_start=True, source={"schedule": schedule.id},
-                )
-            )
+            _add_run(s, schedule, item_id, due, f"{due:%Y%m%dT%H%M%S}", schedule.body, now)
         await s.commit()
     if item_id:
         await engine.start_when_ready([item_id])
     return not skip
 
 
+def _add_run(
+    s, schedule: Schedule, item_id: str | None, due: datetime, key: str, body: str, now: datetime
+) -> None:
+    """One run of a schedule: a message in its chat, or else a task with the id `item_id`."""
+    if schedule.conversation_id:
+        s.add(
+            ChatMessage(
+                conversation_id=schedule.conversation_id, direction="in", text=body or schedule.title,
+                external_id=f"{MESSAGE_PREFIX}{schedule.id}:{key}", created_at=now,
+            )
+        )
+    else:
+        day = due.astimezone(ZoneInfo(schedule.timezone)).date()
+        s.add(
+            WorkItem(
+                id=item_id, project_id=schedule.project_id, employee_id=schedule.employee_id, kind="task",
+                workflow=WORKFLOW, title=f"{schedule.title[:280]} · {day:%d.%m.%Y}", body=body,
+                budget_usd=schedule.budget_usd, auto_start=True, source={"schedule": schedule.id},
+            )
+        )
+
+
+# New mail
+
+
+async def check_mail(engine: Engine, now: datetime | None = None) -> list[str]:
+    """Start the employees that have new letters; the ids of the schedules that did."""
+    now = now or utcnow()
+    if MAIL not in toolbox.plugins:
+        return []
+    async with engine.db.session() as s:
+        watching = (await s.execute(
+            select(Schedule.id, Schedule.mail_cursor).where(Schedule.active, Schedule.on_mail)
+        )).all()
+    if watching and engine.scheduler and (await engine.scheduler.capacity())[0] <= 0:
+        watching = [w for w in watching if w.mail_cursor is None]  # marking where to look from costs nothing
+    fired = []
+    for schedule_id, _ in watching:
+        try:
+            if await _look(engine, schedule_id, now):
+                fired.append(schedule_id)
+        except Exception:
+            log.exception("schedule %s: checking the mail failed", schedule_id)
+    return fired
+
+
+async def _look(engine: Engine, schedule_id: str, now: datetime) -> bool:
+    async with engine.db.session() as s:
+        schedule = await s.get(Schedule, schedule_id)
+        if schedule is None or not schedule.active or not schedule.on_mail:
+            return False
+        cursor = schedule.mail_cursor
+        employee = await s.get_one(Employee, schedule.employee_id)
+        project = await s.get_one(Project, schedule.project_id)
+        why = None
+        if MAIL not in employee.connectors:
+            why = "the employee has no mail connector"
+        elif cursor is not None:
+            why = await _reason_to_skip(engine, s, schedule)
+        scope = Scope(project.slug, employee.slug, settings=employee.settings.get(MAIL, {}))
+    letters: list[str] = []
+    values: dict = {"last_note": why}
+    if not why:  # the mailbox is read outside any transaction
+        try:
+            async with asyncio.timeout(MAIL_TIMEOUT_SECONDS):
+                values["mail_cursor"], letters = await toolbox.plugins[MAIL].new_letters(scope, cursor)  # type: ignore[attr-defined]
+        except ToolError as e:
+            values["last_note"] = str(e)[:200]
+        except Exception as e:
+            # Only the type, as for any failing connector.
+            log.warning("schedule %s: the mailbox can't be read: %s", schedule_id, type(e).__name__)
+            values["last_note"] = f"the mailbox can't be read: {type(e).__name__}"
+    item_id = None
+    if letters:
+        values["last_run_at"] = now
+        if schedule.conversation_id is None:
+            item_id = values["last_item_id"] = new_id()
+    async with engine.db.session() as s:
+        unmoved = Schedule.mail_cursor.is_(None) if cursor is None else Schedule.mail_cursor == cursor
+        claimed = await s.execute(
+            update(Schedule)
+            .where(Schedule.id == schedule_id, Schedule.active, Schedule.on_mail, unmoved)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if claimed.rowcount != 1:
+            await s.rollback()
+            return False
+        if letters:
+            found = f"New letters in the mailbox, read them by these ids: {', '.join(letters)}."
+            body = f"{schedule.body or schedule.title}\n\n{found}"
+            _add_run(s, schedule, item_id, now, f"mail-{values['mail_cursor']}", body, now)
+        await s.commit()
+    if item_id:
+        await engine.start_when_ready([item_id])
+    return bool(letters)
+
+
 async def _reason_to_skip(
-    engine: Engine, s, schedule: Schedule, due: datetime, following: datetime | None, now: datetime
+    engine: Engine, s, schedule: Schedule, due: datetime | None = None, following: datetime | None = None,
+    now: datetime | None = None,
 ) -> str | None:
-    if following and following - now < now - due:
+    if due and following and now and following - now < now - due:
         return "missed while the factory was down; the next run is near"
     employee = await s.get_one(Employee, schedule.employee_id)
     if not employee.active:
@@ -213,13 +307,14 @@ class ScheduleIn(_Fields):
     time: Clock | None = Field(default=None, description="HH:MM for a recurring schedule")
     weekdays: list[int] = Field(default=[0, 1, 2, 3, 4, 5, 6], description="0 is Monday")
     at: AwareDatetime | None = Field(default=None, description="Instead of `time`: once, at this moment")
+    on_mail: bool = Field(default=False, description="Instead of `time`: whenever new letters arrive")
     timezone: str = Field(default="UTC", description="IANA name; `time` and `weekdays` are in it")
     conversation_id: str | None = Field(default=None, description="Answer in this chat instead of a task")
     budget_usd: float = Field(default=1.0, gt=0, description="Most one run may cost")
 
 
 class SchedulePatch(_Fields):
-    """Fields left out stay. `time` makes it recurring, `at` a single run."""
+    """Fields left out stay. `time` makes it recurring, `at` a single run; either ends watching the mail."""
 
     title: Title = Field(default=None)
     body: str = Field(default=None, max_length=MAX_BODY)
@@ -240,6 +335,7 @@ class ScheduleOut(Orm):
     time: str | None
     weekdays: list[int]
     at: datetime | None
+    on_mail: bool
     timezone: str
     budget_usd: float
     active: bool
@@ -255,6 +351,9 @@ def _refuse(why: str) -> HTTPException:
 
 
 def _plan(schedule: Schedule) -> None:
+    if schedule.on_mail:
+        schedule.next_run_at = None
+        return
     schedule.next_run_at = next_run(schedule, utcnow()) if schedule.active else None
     if schedule.active and schedule.next_run_at is None:
         raise _refuse("this time has passed")
@@ -272,16 +371,21 @@ async def list_schedules(slug: str, db: Db) -> list[ScheduleOut]:
 
 @router.post("/projects/{slug}/schedules", status_code=status.HTTP_201_CREATED)
 async def create_schedule(slug: str, body: ScheduleIn, db: Db) -> ScheduleOut:
-    """Give an employee regular work (`time`, `weekdays`) or a single reminder (`at`)."""
+    """Give an employee regular work (`time`, `weekdays`), a single reminder (`at`) or the mail to watch
+    (`on_mail`)."""
     project = await _project(db, slug)
-    if (body.time is None) == (body.at is None):
-        raise _refuse("give either time (recurring) or at (once)")
+    if (body.time is not None) + (body.at is not None) + body.on_mail != 1:
+        raise _refuse("give one of time (recurring), at (once) or on_mail")
     async with db.session() as s:
         employee = await s.scalar(
             select(Employee).where(Employee.project_id == project.id, Employee.slug == body.employee)
         )
         if employee is None:
             raise _refuse(f"no employee {body.employee!r} in this project")
+        if body.on_mail:
+            mail = toolbox.plugins.get(MAIL)
+            if mail is None or MAIL not in employee.connectors or not mail.serves(slug):  # type: ignore[attr-defined]
+                raise _refuse("this employee has no mailbox to watch")
         if body.conversation_id:
             allowed = await s.scalar(
                 select(Conversation.id)
@@ -316,6 +420,10 @@ async def update_schedule(schedule_id: str, body: SchedulePatch, db: Db) -> Sche
         fields |= {"time": None, "at": fields["at"].astimezone(UTC)}
     async with db.session() as s:
         schedule = await _get(s, schedule_id)
+        if fields.get("active") and not schedule.active:
+            schedule.mail_cursor = None  # as with times, what came during the pause is not made up for
+        if fields.keys() & {"time", "at"}:
+            schedule.on_mail = False
         for field, value in fields.items():
             setattr(schedule, field, value)
         if fields.keys() & {"time", "weekdays", "at", "timezone", "active"}:

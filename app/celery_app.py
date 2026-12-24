@@ -53,6 +53,12 @@ celery_app.conf.update(
         },
     },
 )
+if "mail" in toolbox.plugins:
+    celery_app.conf.beat_schedule["check-mail"] = {
+        "task": "harness.check_mail",
+        "schedule": settings.mail_check_seconds,
+        "options": {"expires": settings.mail_check_seconds},  # a busy worker must not collect a queue of them
+    }
 if settings.workspace_ttl_hours:
     celery_app.conf.beat_schedule["prune-workspaces"] = {"task": "harness.prune_workspaces", "schedule": 3600}
 if notify.channels():
@@ -262,6 +268,14 @@ def run_schedules() -> list[str]:
     from . import schedules
 
     return asyncio.run(_with_engine(lambda engine, _store: schedules.tick(engine)))
+
+
+@celery_app.task(name="harness.check_mail", time_limit=300)
+def check_mail() -> list[str]:
+    """Start the employees that watch the mail and have new letters (see app/schedules.py)."""
+    from . import schedules
+
+    return asyncio.run(_with_engine(lambda engine, _store: schedules.check_mail(engine)))
 
 
 @celery_app.task(name="harness.poll_checks")

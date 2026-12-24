@@ -279,13 +279,14 @@ async def create_schedule(
     timezone: str = "UTC",
     conversation_id: str | None = None,
     budget_usd: float = 1.0,
+    on_mail: bool = False,
 ) -> dict:
     """Give an employee (slug) work without being asked each time: at `time` (HH:MM) on `weekdays` (0 is
     Monday) in `timezone` (an IANA name: ask the user if unsure), or once, `at` an ISO 8601 moment with
-    an offset. Each run is a task on the board, or with `conversation_id` an answer in that chat. `budget_usd`
-    caps one run."""
+    an offset, or with `on_mail` whenever letters arrive that its mail rules let in. Each run is a task on
+    the board, or with `conversation_id` an answer in that chat. `budget_usd` caps one run."""
     body_ = {"employee": employee, "title": title, "body": body, "time": time, "weekdays": weekdays, "at": at,
-             "timezone": timezone, "conversation_id": conversation_id, "budget_usd": budget_usd}
+             "timezone": timezone, "conversation_id": conversation_id, "budget_usd": budget_usd, "on_mail": on_mail}
     return await _call("POST", f"/projects/{project}/schedules", json=body_)
 
 

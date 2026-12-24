@@ -10,6 +10,9 @@ answers, how many replies a day it may send and how they are signed. A letter fr
 keep out doesn't exist for that employee. The rules go by what the letter says about its sender, which
 anybody can forge: they narrow what reaches the agent, they don't authenticate it.
 
+`new_letters` tells what has arrived since a cursor, so that an employee can be started on new mail
+without a model looking for it (see app/schedules.py).
+
 A reply carries the action's id in its Message-ID, so that after a broken connection `verify` can
 look for it among the sent letters.
 """
@@ -40,6 +43,7 @@ SOCKET_TIMEOUT = 8  # seconds; a call takes a few round trips and has 30 seconds
 MARK_SECONDS = 4
 MAX_HITS = 20
 MAX_SCAN = 500  # letters looked through for those an employee's rules let it see
+MAX_NEW = 50  # new letters looked at in one go, the rest wait for the next
 PAGE = 12_000  # characters of a letter per call
 MAX_BYTES = 5_000_000  # the rest of a larger letter (its attachments, usually) isn't fetched
 HEADERS = (
@@ -229,6 +233,18 @@ class Mail(Connector):
             return None
         return Effect(f"sent to {args['to']}: found among the sent letters", ref=message_id)
 
+    # New mail, asked by the harness itself
+
+    def serves(self, project: str) -> bool:
+        return project == self.config.project
+
+    async def new_letters(self, scope: Scope, cursor: str | None) -> tuple[str, list[str]]:
+        """The new cursor, and the ids of the letters since `cursor` that are worth starting the employee for:
+        from a sender its rules let in, not its own, and under `skip_automated` not a program's. With no cursor
+        yet, or after the folder was numbered anew, nothing counts as new: it only marks where to look from."""
+        self._allow(scope)
+        return await asyncio.to_thread(self._new_letters, cursor, _rules(scope))
+
     # Blocking parts
 
     def _allow(self, scope: Scope) -> None:
@@ -255,6 +271,29 @@ class Mail(Connector):
             raise ToolError(f"the mailbox has no folder {self.config.folder!r}, a person has to check its settings")
         value = conn.response("UIDVALIDITY")[1]
         return value[0].decode() if value and value[0] else "0"
+
+    def _new_letters(self, cursor: str | None, rules: MailRules) -> tuple[str, list[str]]:
+        with self._imap() as conn:
+            validity = self._open(conn)
+            seen, _, mark = (cursor or "").partition(":")
+            last = int(mark) if seen == validity else None
+            data = _ok(conn.uid("SEARCH", *(["ALL"] if last is None else ["UID", f"{last + 1}:*"])))
+            uids = sorted(int(u) for u in (data[0] or b"").split())
+            if last is None:
+                return f"{validity}:{uids[-1] if uids else 0}", []
+            uids = [u for u in uids if u > last][:MAX_NEW]  # "n:*" gives the last letter even if it is older
+            if not uids:
+                return f"{validity}:{last}", []
+            wanted = ",".join(map(str, uids))
+            rows = _ok(conn.uid("FETCH", wanted, f"(UID BODY.PEEK[HEADER.FIELDS ({HEADERS})])"))
+        found = sorted(uid for uid, letter, _ in _fetched(rows) if self._wakes(letter, rules))
+        return f"{validity}:{uids[-1]}", [f"{validity}-{uid}" for uid in found]
+
+    def _wakes(self, letter: EmailMessage, rules: MailRules) -> bool:
+        senders = [a.addr_spec.lower() for header in letter.get_all("From", []) for a in header.addresses]
+        if senders == [self.config.address.lower()] or not rules.sees(letter):
+            return False
+        return not (rules.skip_automated and _automated(letter, _reply_address(letter) or ""))
 
     def _search(self, query: str, unanswered: bool, rules: MailRules) -> str:
         with self._imap() as conn:
@@ -426,20 +465,24 @@ def _rules(scope: Scope) -> MailRules:
 def _lines(rows: list[Any], validity: str, rules: MailRules) -> dict[int, str]:
     """By uid, the search's line of each fetched letter the rules let be seen."""
     lines = {}
+    for uid, letter, about in _fetched(rows):
+        if not rules.sees(letter):
+            continue
+        answered = " [answered]" if rb"\Answered" in about else ""
+        fields = [" ".join(str(letter[h] or "-").split()) for h in ("Date", "From", "Subject")]
+        lines[uid] = " | ".join([f"{validity}-{uid}", *fields]) + answered
+    return lines
+
+
+def _fetched(rows: list[Any]) -> Iterator[tuple[int, EmailMessage, bytes]]:
+    """(uid, letter, what else the server said about it) of each letter in a FETCH answer."""
     for i, row in enumerate(rows):
         if not isinstance(row, tuple):
             continue
         tail = rows[i + 1] if i + 1 < len(rows) and isinstance(rows[i + 1], bytes) else b""
         about = row[0] + b" " + tail  # servers differ in where they put the flags
-        if not (uid := re.search(rb"\bUID (\d+)", about)):
-            continue
-        letter = _parse(row[1])
-        if not rules.sees(letter):
-            continue
-        answered = " [answered]" if rb"\Answered" in about else ""
-        fields = [" ".join(str(letter[h] or "-").split()) for h in ("Date", "From", "Subject")]
-        lines[int(uid[1])] = " | ".join([f"{validity}-{uid[1].decode()}", *fields]) + answered
-    return lines
+        if uid := re.search(rb"\bUID (\d+)", about):
+            yield int(uid[1]), _parse(row[1]), about
 
 
 def _automated(letter: EmailMessage, reply_to: str) -> str | None:
