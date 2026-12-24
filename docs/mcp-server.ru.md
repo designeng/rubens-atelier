@@ -121,6 +121,17 @@ R — только чтение, W — меняет состояние, D — н
 | `reject_action` | W | `POST /actions/{id}/reject` | Отклоняет; `comment` прочитает сотрудник |
 | `resolve_action` | W | `POST /actions/{id}/resolve` | Записывает, чем закончилось действие с неизвестным исходом; ничего не выполняет |
 
+### Расписание виртуальных сотрудников
+
+Подробнее: [employees.ru.md](employees.ru.md#расписание).
+
+| Инструмент | | Эндпоинт | Что делает |
+|---|---|---|---|
+| `list_schedules` | R | `GET /projects/{slug}/schedules` | Расписания проекта; `last_note` — почему пропущен последний запуск |
+| `create_schedule` | W | `POST /projects/{slug}/schedules` | Регулярная работа (`time`, `weekdays`) или один запуск (`at`) |
+| `pause_schedule` | W | `PATCH /schedules/{id}` | Пауза; `active=true` возобновляет |
+| `delete_schedule` | D | `DELETE /schedules/{id}` | Удалить; созданные задачи остаются |
+
 ### Workspaces
 
 | Инструмент | | Эндпоинт | Что делает |
