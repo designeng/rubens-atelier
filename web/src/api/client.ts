@@ -189,6 +189,7 @@ export function createClient(
       for (const [k, v] of Object.entries(f)) if (v !== undefined) q.set(k, String(v));
       return api<ActionOut[]>(`/projects/${seg(slug)}/actions${q.size ? `?${q}` : ""}`);
     },
+    getAction: (id: string) => api<ActionOut>(`/actions/${seg(id)}`),
     approveAction: (id: string, digest: string, by: string) =>
       api<ActionOut>(`/actions/${seg(id)}/approve`, "POST", { digest, by }),
     rejectAction: (id: string, comment: string, by: string) =>

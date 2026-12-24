@@ -106,6 +106,7 @@ export type Tone = "ok" | "bad" | "warn" | "info" | "muted";
 
 const BADGES: Record<string, [string, Tone]> = {
   pr: ["PR", "ok"],
+  done: ["RESULT READY", "ok"], // an employee's task, waiting to be accepted
   error: ["ERROR", "bad"],
   questions: ["QUESTION", "info"],
   needs_clarification: ["QUESTION", "info"],

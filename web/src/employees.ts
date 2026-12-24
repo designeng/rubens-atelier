@@ -15,6 +15,38 @@ export const ACTION_LABEL: Record<ActionStatus, { label: string; tone: "" | "ok"
   withdrawn: { label: "withdrawn", tone: "" },
 };
 
+// Words for the writing tools of the built-in connectors and their fields. Anything else keeps its own name:
+// approval covers exactly what is shown, so nothing is renamed by guesswork.
+const TOOLS: Record<string, { label: string; fields: Record<string, string> }> = {
+  "mail.reply": { label: "Reply to a letter", fields: { id: "Letter id", to: "To", subject: "Subject", body: "Text" } },
+  "mail.send": { label: "Send a new letter", fields: { to: "To", subject: "Subject", body: "Text" } },
+  "espocrm.update_deal": {
+    label: "Change a deal in the CRM",
+    fields: { id: "Record id", name: "Deal", version: "Record version", stage: "Stage", amount: "Amount", close_date: "Close date" },
+  },
+  "espocrm.add_note": {
+    label: "Add a note in the CRM",
+    fields: { type: "Record type", id: "Record id", name: "Record", text: "Note" },
+  },
+};
+type ToolRef = Pick<ActionOut, "connector" | "tool">;
+
+export const toolLabel = (a: ToolRef): string => TOOLS[`${a.connector}.${a.tool}`]?.label ?? `${a.connector}.${a.tool}`;
+
+export const fieldLabel = (a: ToolRef, field: string): string => {
+  const fields = TOOLS[`${a.connector}.${a.tool}`]?.fields;
+  return fields && Object.hasOwn(fields, field) ? fields[field] : field;
+};
+
+/** The cards of the Actions tab after a reload. A card already on screen keeps its place, decided or not, so
+ *  that the next one's button never lands under the pointer; new ones go to the end. */
+export function keepPlaces(shown: ActionOut[], open: ActionOut[], latest: ActionOut[]): ActionOut[] {
+  const fresh = new Map([...latest, ...open].map((a) => [a.id, a]));
+  const kept = shown.map((a) => fresh.get(a.id) ?? a);
+  const ids = new Set(shown.map((a) => a.id));
+  return [...kept, ...open.filter((a) => !ids.has(a.id))];
+}
+
 /** Whether a person has to do something about the action. */
 export const needsDecision = (a: Pick<ActionOut, "status">): boolean => a.status === "pending" || a.status === "unknown";
 

@@ -67,7 +67,11 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   done: { label: "Done", tone: "ok" },
   failed: { label: "Failed", tone: "bad" },
 };
-const status = computed(() => (it.value ? STATUS[it.value.column] : null));
+// A story somebody stopped sits in the Failed column, but it didn't fail.
+const status = computed(() => {
+  if (!it.value) return null;
+  return it.value.state === "cancelled" ? { label: "Cancelled", tone: "" } : STATUS[it.value.column];
+});
 
 // Edit the story in place (the form is ItemEditForm); the header menu and the pencil open it.
 const editing = ref(false);
@@ -271,7 +275,8 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
           :draft-key="decisionKey"
           :pr-url="it.pr_url"
           :latest-error="latestError"
-          :attention="it.attention?.text"
+          :attention="it.attention ?? null"
+          :artifacts="it.artifacts"
           :busy="busy"
           :unsettled="unsettled"
           :actions-href="actionsHref"

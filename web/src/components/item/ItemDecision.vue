@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { ActionOut, ArtifactOut, RequestOut } from "../../api/types";
-import { commentPrompt, missingText, optionClass, optionLabel } from "../../decisions";
+import type { ActionOut, ArtifactOut, Attention, RequestOut } from "../../api/types";
+import { commentPrompt, decisionContext, missingText, optionClass, optionLabel } from "../../decisions";
 import { drafts } from "../../drafts";
-import { ACTION_LABEL } from "../../employees";
+import { ACTION_LABEL, toolLabel } from "../../employees";
 import Icon from "../ui/Icon.vue";
 
 // What needs a person right now: the open request with its options, else the latest error.
@@ -12,7 +12,8 @@ const props = defineProps<{
   draftKey: string; // where the comment is kept until it is sent
   prUrl: string | null;
   latestError?: ArtifactOut;
-  attention?: string;
+  attention: Attention | null;
+  artifacts: ArtifactOut[];
   busy: boolean;
   unsettled: ActionOut[]; // the task's actions that still wait for a person
   actionsHref: string;
@@ -29,6 +30,7 @@ function choose(request: RequestOut, option: string): void {
   if (problem.value) box.value?.focus();
   else emit("answer", request, option, comment.value);
 }
+const context = computed(() => props.request && decisionContext(props.request, props.artifacts, props.attention));
 // The merge itself happens on GitHub, so that is the main thing to do.
 const mergeOnGithub = computed(() => (props.request?.options.includes("merged") ? props.prUrl : null));
 </script>
@@ -38,11 +40,16 @@ const mergeOnGithub = computed(() => (props.request?.options.includes("merged") 
     <h3 id="dDecision" class="decision-title"><Icon name="alert" /> Decision needed</h3>
     <p class="decision-q">{{ request.question }}</p>
     <pre v-if="latestError" class="error">{{ latestError.content }}</pre>
+    <div v-if="context">
+      <div id="dContext" class="section-title">{{ context.title }}</div>
+      <!-- Long output scrolls in place, so the buttons stay in reach. -->
+      <div class="context" tabindex="0" role="region" aria-labelledby="dContext">{{ context.text }}</div>
+    </div>
     <div v-if="unsettled.length" class="unsettled" role="alert">
       <p><b>Accepting doesn't approve the employee's actions.</b> Nothing below is done by it:</p>
       <ul>
         <li v-for="a in unsettled" :key="a.id">
-          <span class="mono">{{ a.connector }}.{{ a.tool }}</span> · {{ ACTION_LABEL[a.status].label }}
+          {{ toolLabel(a) }} · {{ ACTION_LABEL[a.status].label }}
         </li>
       </ul>
       <a :href="actionsHref">Open Actions</a>
@@ -79,8 +86,8 @@ const mergeOnGithub = computed(() => (props.request?.options.includes("merged") 
     <div class="section-title">Latest error</div>
     <pre class="error">{{ latestError.content }}</pre>
   </section>
-  <section v-else-if="attention" class="section">
-    <p class="note">{{ attention }}</p>
+  <section v-else-if="attention?.text" class="section">
+    <p class="note">{{ attention.text }}</p>
   </section>
 </template>
 
@@ -114,6 +121,17 @@ const mergeOnGithub = computed(() => (props.request?.options.includes("merged") 
 .unsettled p,
 .unsettled ul {
   margin: 0 0 var(--s2);
+}
+.context {
+  max-height: min(260px, 35vh);
+  overflow: auto;
+  padding: var(--s3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .decision textarea {
   width: 100%;
