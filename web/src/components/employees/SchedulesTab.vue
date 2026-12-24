@@ -1,0 +1,179 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import type { ConversationOut, EmployeeOut, ScheduleOut } from "../../api/types";
+import { itemHash, useBoardStore } from "../../composables/useBoard";
+import { dateTime, WEEKDAYS, whenText } from "../../employees";
+import Field from "../ui/Field.vue";
+import Icon from "../ui/Icon.vue";
+
+const props = defineProps<{ employees: EmployeeOut[]; conversations: ConversationOut[] }>();
+const emit = defineEmits<{ error: [text: string]; leave: [] }>();
+const b = useBoardStore();
+const schedules = ref<ScheduleOut[]>([]);
+const loaded = ref(false);
+const busy = ref(false);
+const formOpen = ref(false);
+
+const employee = ref("");
+const title = ref("");
+const body = ref("");
+const repeat = ref(true);
+const time = ref("09:00");
+const days = ref([0, 1, 2, 3, 4]);
+const at = ref("");
+const target = ref(""); // conversation id, "" = a task on the board
+const budget = ref(1);
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+const active = computed(() => props.employees.filter((e) => e.active));
+const chats = computed(() => props.conversations.filter((c) => c.active && c.employee === employee.value));
+const nameOf = (id: string) => props.employees.find((e) => e.id === id)?.name ?? "";
+const chatOf = (id: string) => props.conversations.find((c) => c.id === id)?.contact ?? "a colleague";
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+watch(employee, () => (target.value = ""));
+
+async function guarded(work: () => Promise<unknown>) {
+  busy.value = true;
+  emit("error", "");
+  try {
+    await work();
+    schedules.value = await b.api.listSchedules(b.slug.value);
+    loaded.value = true;
+  } catch (e) {
+    emit("error", message(e));
+  } finally {
+    busy.value = false;
+  }
+}
+onMounted(() => guarded(async () => {}));
+
+function add() {
+  employee.value = active.value[0]?.slug ?? "";
+  title.value = body.value = at.value = "";
+  formOpen.value = true;
+}
+
+const save = () =>
+  guarded(async () => {
+    if (repeat.value && !days.value.length) throw new Error("Pick at least one day");
+    await b.api.createSchedule(b.slug.value, {
+      employee: employee.value,
+      title: title.value.trim(),
+      body: body.value,
+      timezone: zone,
+      conversation_id: target.value || null,
+      budget_usd: budget.value,
+      ...(repeat.value ? { time: time.value, weekdays: days.value } : { at: new Date(at.value).toISOString() }),
+    });
+    formOpen.value = false;
+  });
+
+const setActive = (s: ScheduleOut, on: boolean) => guarded(() => b.api.setScheduleActive(s.id, on));
+function remove(s: ScheduleOut) {
+  if (confirm(`Delete the schedule "${s.title}"? Tasks it has made stay.`)) return guarded(() => b.api.deleteSchedule(s.id));
+}
+</script>
+
+<template>
+  <ul class="schedules">
+    <li v-for="s in schedules" :key="s.id">
+      <div class="row">
+        <b>{{ s.title }}</b>
+        <span v-if="!s.active" class="chip">{{ s.at && s.last_run_at ? "over" : "paused" }}</span>
+        <span class="spacer"></span>
+        <button v-if="s.active || !s.at" type="button" class="btn sm" :disabled="busy" @click="setActive(s, !s.active)">
+          <Icon :name="s.active ? 'pause' : 'play'" :size="14" /> {{ s.active ? "Pause" : "Resume" }}
+        </button>
+        <button type="button" class="icon-btn ghost sm" :disabled="busy" aria-label="Delete" title="Delete" @click="remove(s)">
+          <Icon name="trash" :size="14" />
+        </button>
+      </div>
+      <div class="muted small">
+        {{ nameOf(s.employee_id) }}: {{ whenText(s) }},
+        {{ s.conversation_id ? `answers ${chatOf(s.conversation_id)} in the chat` : "a task on the board" }}, up to ${{ s.budget_usd }} a run
+      </div>
+      <div class="small">
+        <span v-if="s.next_run_at">Next: {{ dateTime(s.next_run_at) }}. </span>
+        <span v-if="s.last_run_at">
+          Last: {{ dateTime(s.last_run_at) }}<template v-if="s.last_item_id">
+            (<a :href="itemHash(s.last_item_id, 'overview', b.slug.value)" @click="emit('leave')">task</a>)</template
+          >.
+        </span>
+        <span v-if="s.last_note" class="skipped">Skipped: {{ s.last_note }}.</span>
+      </div>
+    </li>
+    <li v-if="loaded && !schedules.length" class="subtle none">No schedules. For example: a digest of new requests every morning.</li>
+  </ul>
+
+  <button v-if="!formOpen" type="button" class="btn primary" :disabled="!active.length" @click="add"><Icon name="plus" /> New schedule</button>
+  <form v-else @submit.prevent="save">
+    <h3 class="section-title">New schedule</h3>
+    <Field label="Title" for="schTitle"><input id="schTitle" v-model="title" maxlength="280" required /></Field>
+    <Field label="What to do" for="schBody" hint="As in a task: what to look at and what to write.">
+      <textarea id="schBody" v-model="body" rows="4" maxlength="20000" aria-describedby="schBody-hint"></textarea>
+    </Field>
+    <div class="field-row">
+      <Field label="Employee" for="schEmployee">
+        <select id="schEmployee" v-model="employee" required>
+          <option v-for="e in active" :key="e.id" :value="e.slug">{{ e.name }}</option>
+        </select>
+      </Field>
+      <Field label="Result goes to" for="schTarget">
+        <select id="schTarget" v-model="target">
+          <option value="">A task on the board</option>
+          <option v-for="c in chats" :key="c.id" :value="c.id">The chat with {{ c.contact }}</option>
+        </select>
+      </Field>
+    </div>
+    <div class="row when" role="radiogroup" aria-label="How often">
+      <label class="check"><input v-model="repeat" type="radio" :value="true" /> Regularly</label>
+      <label class="check"><input v-model="repeat" type="radio" :value="false" /> Once</label>
+    </div>
+    <template v-if="repeat">
+      <div class="row days">
+        <label v-for="(d, i) in WEEKDAYS" :key="d" class="check"><input v-model="days" type="checkbox" :value="i" /> {{ d }}</label>
+      </div>
+      <Field label="Time" for="schTime" :hint="`In ${zone}.`">
+        <input id="schTime" v-model="time" type="time" required aria-describedby="schTime-hint" />
+      </Field>
+    </template>
+    <Field v-else label="When" for="schAt" :hint="`In ${zone}.`">
+      <input id="schAt" v-model="at" type="datetime-local" required aria-describedby="schAt-hint" />
+    </Field>
+    <Field label="Budget of one run, $" for="schBudget">
+      <input id="schBudget" v-model.number="budget" type="number" min="0.01" step="any" required />
+    </Field>
+    <div class="row">
+      <span class="spacer"></span>
+      <button type="button" class="btn" @click="formOpen = false">Cancel</button>
+      <button type="submit" class="btn primary" :disabled="busy">Add</button>
+    </div>
+  </form>
+</template>
+
+<style scoped>
+.schedules {
+  list-style: none;
+  margin: 0 0 var(--s4);
+  padding: 0;
+}
+.schedules li {
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--border);
+}
+.small {
+  font-size: var(--fs-sm);
+}
+.skipped {
+  color: var(--warn);
+}
+.none {
+  padding: var(--s4);
+  text-align: center;
+}
+.when,
+.days {
+  margin-bottom: var(--s3);
+  gap: var(--s3);
+}
+</style>

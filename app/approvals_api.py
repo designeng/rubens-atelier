@@ -33,6 +33,7 @@ class ActionOut(BaseModel):
     connector: str
     tool: str
     args: dict[str, Any]
+    shown: list[tuple[str, str]] = Field(description="`args` as text for a person, hidden characters spelled out")
     digest: str
     status: Status
     created_at: datetime
@@ -140,5 +141,5 @@ def _by(name: str) -> str:
 
 
 def _out(action: EmployeeAction, employee: str) -> ActionOut:
-    fields = {f: getattr(action, f) for f in ActionOut.model_fields if f != "employee"}
-    return ActionOut(employee=employee, **fields)
+    fields = {f: getattr(action, f) for f in ActionOut.model_fields if f not in ("employee", "shown")}
+    return ActionOut(employee=employee, shown=approvals.shown(action.args), **fields)

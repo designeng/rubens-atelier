@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watchEffect } from "vue";
 import AppHeader from "./components/AppHeader.vue";
 import BoardColumns from "./components/BoardColumns.vue";
+import EmployeesDialog from "./components/EmployeesDialog.vue";
 import GithubDialog from "./components/GithubDialog.vue";
 import ItemDetail from "./components/ItemDetail.vue";
 import MemoryDialog from "./components/MemoryDialog.vue";
@@ -18,6 +19,7 @@ provideBoard(b);
 
 const settingsDialog = ref<InstanceType<typeof SettingsDialog>>();
 const memoryDialog = ref<InstanceType<typeof MemoryDialog>>();
+const employeesDialog = ref<InstanceType<typeof EmployeesDialog>>();
 const workspacesDialog = ref<InstanceType<typeof WorkspacesDialog>>();
 const githubDialog = ref<InstanceType<typeof GithubDialog>>();
 const projectDialog = ref<InstanceType<typeof NewProjectDialog>>();
@@ -45,6 +47,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   <AppHeader
     @settings="settingsDialog?.open()"
     @memory="memoryDialog?.open()"
+    @employees="employeesDialog?.open()"
     @workspaces="workspacesDialog?.open()"
     @github="githubDialog?.open()"
     @new-project="projectDialog?.open()"
@@ -60,6 +63,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   <ItemDetail />
   <SettingsDialog ref="settingsDialog" />
   <MemoryDialog ref="memoryDialog" />
+  <EmployeesDialog ref="employeesDialog" />
   <WorkspacesDialog ref="workspacesDialog" />
   <GithubDialog ref="githubDialog" />
   <NewProjectDialog ref="projectDialog" />

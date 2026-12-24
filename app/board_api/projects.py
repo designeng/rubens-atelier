@@ -9,10 +9,10 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from .. import github_app
+from .. import approvals, github_app
 from ..budget import forecast, project_spending
 from ..config import settings
-from ..db import Employee, HumanRequest, ItemEvent, Note, Project, WorkItem, new_id
+from ..db import Employee, EmployeeAction, HumanRequest, ItemEvent, Note, Project, WorkItem, new_id
 from ..engine import BACKLOG, Engine, EngineError
 from ..github import GitHub
 from .deps import Db, Eng, _project
@@ -328,7 +328,8 @@ async def board(
 ) -> dict[Column, list[ItemOut]]:
     """The items of the project by column. The done column holds only the `done_limit` most
     recently updated items; how many there are in total is in the `X-Done-Total` header. Notes
-    agents proposed and no person has reviewed yet are counted in `X-Proposed-Notes`."""
+    agents proposed and no person has reviewed yet are counted in `X-Proposed-Notes`, employees' actions
+    that wait for a person (to be approved, or checked) in `X-Pending-Actions`."""
     project = await _project(db, slug)
     columns: dict[Column, list[ItemOut]] = {c: [] for c in Column.__args__}
     in_project = WorkItem.project_id == project.id
@@ -353,6 +354,12 @@ async def board(
         proposed = await s.scalar(
             select(func.count()).select_from(Note).where(Note.project_id == project.id, Note.status == "proposed")
         )
+        undecided = await s.scalar(
+            select(func.count()).select_from(EmployeeAction).where(
+                EmployeeAction.project_id == project.id,
+                EmployeeAction.status.in_((approvals.PENDING, approvals.UNKNOWN)),
+            )
+        )
         cursor = await _last_event_id(s, project.id)
         for item in [*open_items, *done_items]:
             out = await _item_with_progress(engine, s, item, dependents, blockers, runs, live, spending)
@@ -360,6 +367,7 @@ async def board(
     columns["done"].sort(key=lambda o: o.updated_at, reverse=True)
     response.headers["X-Done-Total"] = str(done_total)
     response.headers["X-Proposed-Notes"] = str(proposed)
+    response.headers["X-Pending-Actions"] = str(undecided)
     response.headers["X-Events-Cursor"] = str(cursor)
     return columns
 
