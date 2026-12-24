@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import type { NoteOut, NotesFile } from "../api/types";
 import { itemHash, useBoardStore } from "../composables/useBoard";
+import { changedFields, draftKey, drafts } from "../drafts";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 import Icon from "./ui/Icon.vue";
@@ -53,16 +54,27 @@ function open() {
   load().catch((e) => (err.value = message(e)));
 }
 
-function reset() {
-  editing.value = null;
-  title.value = tags.value = content.value = "";
-}
+// The form of a new note and of each edited one is kept in the browser until it is saved or discarded.
+type Form = { title: string; tags: string; content: string };
+const NEW: Form = { title: "", tags: "", content: "" };
+const noteKey = (n: NoteOut | null) => draftKey.note(b.slug.value, n?.id);
+const formOf = (n: NoteOut | null): Form => (n ? { title: n.title, tags: n.tags.join(", "), content: n.content } : NEW);
+const form = computed<Form>(() => ({ title: title.value, tags: tags.value, content: content.value }));
+const dirty = computed(() => changedFields(form.value, formOf(editing.value)));
+watch(form, () => drafts.set(noteKey(editing.value), dirty.value));
 
-function edit(n: NoteOut) {
+function show(n: NoteOut | null) {
   editing.value = n;
-  title.value = n.title;
-  tags.value = n.tags.join(", ");
-  content.value = n.content;
+  const values = { ...formOf(n), ...drafts.get<Partial<Form>>(noteKey(n)) };
+  title.value = values.title;
+  tags.value = values.tags;
+  content.value = values.content;
+}
+const reset = () => show(null);
+const edit = (n: NoteOut) => show(n);
+function discard() {
+  drafts.clear(noteKey(editing.value));
+  reset();
 }
 
 async function guarded(work: () => Promise<unknown>) {
@@ -84,7 +96,7 @@ const save = () =>
     const body = { title: title.value.trim(), content: content.value.trim(), tags: splitTags(tags.value) };
     if (editing.value) await b.api.updateNote(editing.value.id, body);
     else await b.api.createNote(b.slug.value, body);
-    reset();
+    discard();
   });
 
 const setStatus = (n: NoteOut, status: NoteOut["status"]) => guarded(() => b.api.updateNote(n.id, { status }));
@@ -165,6 +177,7 @@ defineExpose({ open });
           <div class="head">
             <b>{{ n.title }}</b>
             <span v-for="t in n.tags" :key="t" class="chip">{{ t }}</span>
+            <span v-if="drafts.has(noteKey(n))" class="chip warn">unsaved edit</span>
             <span class="subtle by">{{ n.created_by }}</span>
             <a v-if="n.source_item_id" class="by" :href="itemHash(n.source_item_id, 'overview', b.slug.value)" @click="dlg?.close()">
               from {{ storyTitle(n.source_item_id) }}
@@ -192,6 +205,7 @@ defineExpose({ open });
             <b>{{ n.title }}</b>
             <span v-for="t in n.tags" :key="t" class="chip">{{ t }}</span>
             <span v-if="n.status === 'archived'" class="chip warn">archived</span>
+            <span v-if="drafts.has(noteKey(n))" class="chip warn">unsaved edit</span>
             <span class="subtle by">{{ n.created_by }}</span>
             <span class="spacer"></span>
             <button type="button" class="icon-btn ghost sm" :disabled="busy" aria-label="Edit" title="Edit" @click="edit(n)">
@@ -233,7 +247,7 @@ defineExpose({ open });
         </Field>
         <div class="row">
           <span class="spacer"></span>
-          <button v-if="editing" type="button" class="btn" @click="reset">Cancel edit</button>
+          <button v-if="editing || dirty" type="button" class="btn" @click="discard">{{ dirty ? "Discard" : "Cancel edit" }}</button>
           <button type="submit" class="btn primary" :disabled="busy">{{ editing ? "Save" : "Add" }}</button>
         </div>
       </form>

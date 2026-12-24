@@ -1,5 +1,6 @@
 import { inject, onMounted, onUnmounted, provide, ref, type InjectionKey } from "vue";
 import { ApiError, createClient, storage } from "../api/client";
+import { stopWarning } from "../format";
 import { toasts } from "../toasts";
 import type {
   Board,
@@ -8,11 +9,13 @@ import type {
   ImportResult,
   ItemDetail,
   ItemIn,
+  ItemOut,
   ItemPatch,
   Models,
   ProjectIn,
   ProjectOut,
   ProjectPatch,
+  RequestOut,
   SchedulerLimits,
   SchedulerStatus,
 } from "../api/types";
@@ -256,9 +259,20 @@ export function useBoard() {
   // Board actions report failures in the header error line and refresh on success.
   const act = (p: Promise<unknown>): Promise<void> => p.then(() => refresh()).catch(fail);
 
+  // A story as the page shows it now: the open one, else its card.
+  const shown = (id: string): ItemOut | undefined =>
+    item.value?.id === id ? item.value : Object.values(board.value ?? {}).flat().find((i) => i.id === id);
+
+  // Stopping a running agent or a story with money in it loses work: ask first.
+  const confirmStop = (id: string): boolean => {
+    const known = shown(id);
+    const warning = known ? stopWarning(known) : null;
+    return !warning || window.confirm(warning);
+  };
+
   // A story from an outside author's issue is untrusted text an agent would act on: ask first.
   const startItem = (id: string): Promise<void> => {
-    const known = item.value?.id === id ? item.value : Object.values(board.value ?? {}).flat().find((i) => i.id === id);
+    const known = shown(id);
     if (known?.external) {
       const ok = window.confirm(
         `This story comes from an issue by an external author (@${known.author ?? "unknown"}).\n` +
@@ -269,18 +283,19 @@ export function useBoard() {
     }
     return act(api.startItem(id));
   };
-  const cancelItem = (id: string) => act(api.cancelItem(id));
+  const cancelItem = (id: string): Promise<void> => (confirmStop(id) ? act(api.cancelItem(id)) : Promise.resolve());
   const reopenItem = (id: string) => act(api.reopenItem(id));
   const openPr = (id: string) => act(api.openPr(id));
-  // True once sent: a form keeps the text of a comment that failed.
-  const commentItem = (id: string, body: string): Promise<boolean> =>
-    api.commentItem(id, body).then(
+  // True once sent: a form keeps text that didn't get through.
+  const send = (p: Promise<unknown>): Promise<boolean> =>
+    p.then(
       () => refresh().catch(fail).then(() => true),
       (e) => {
         fail(e);
         return false;
       },
     );
+  const commentItem = (id: string, body: string): Promise<boolean> => send(api.commentItem(id, body));
   const deleteItem = (id: string, title: string): Promise<void> => {
     if (!window.confirm(`Delete “${title}”? This can't be undone.`)) return Promise.resolve();
     return act(
@@ -290,10 +305,14 @@ export function useBoard() {
     );
   };
   const runItemNow = (id: string) => act(api.runItemNow(id));
-  const answer = (requestId: string, option: string, comment: string) =>
-    act(api.answerRequest(requestId, option, comment));
+  const answer = (request: RequestOut, option: string, comment: string): Promise<boolean> =>
+    option === "abandon" && !confirmStop(request.item_id)
+      ? Promise.resolve(false)
+      : send(api.answerRequest(request.id, option, comment));
   const togglePause = () => act(isPaused() ? api.resumeScheduler() : api.pauseScheduler());
   const isPaused = () => !!scheduler.value?.reason.startsWith("paused");
+  // Known to have no worker; false until the scheduler has answered.
+  const noWorker = () => !!scheduler.value && !scheduler.value.workers.length;
   const setLimits = (limits: Partial<SchedulerLimits>) => act(api.setSchedulerLimits(limits));
 
   // Dialog actions throw, so the dialog can show the error next to its fields.
@@ -405,6 +424,7 @@ export function useBoard() {
     answer,
     togglePause,
     isPaused,
+    noWorker,
     setLimits,
     createItem,
     importIssues,

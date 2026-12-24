@@ -92,7 +92,7 @@ states:
 
   awaiting_merge:
     human: >-
-      The PR is open. Merge it, send it back with a comment, or update it when the base branch
+      The PR is open. Merge it on GitHub, send it back with a comment, or update it when the base branch
       has moved on or GitHub reports conflicts.
     # Answers `merged` / `abandon` by itself once GitHub reports the PR's fate, and `update`
     # when GitHub reports conflicts on a project with automerge on.

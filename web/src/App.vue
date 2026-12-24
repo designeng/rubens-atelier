@@ -55,6 +55,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     @new-item="itemDialog?.open()"
     @token="tokenDialog?.open()"
   />
+  <div v-if="b.noWorker() && !b.unauthorized.value" class="banner bad" role="status">
+    <strong>No worker is running, so nothing will start.</strong>
+    <span>Started stories wait until one is up. On the server: <code>make worker</code>, or <code>docker compose up -d worker</code>.</span>
+  </div>
   <div v-if="b.isPaused() && !b.unauthorized.value" class="banner warn" role="status">
     <strong>Queue paused.</strong>
     <span>Running agents finish; no new agent step starts.</span>
@@ -87,6 +91,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
 .banner.warn {
   background: var(--warn-subtle);
   color: var(--warn);
+}
+.banner.bad {
+  background: var(--danger-subtle);
+  color: var(--danger);
 }
 .banner .btn {
   margin-left: auto;

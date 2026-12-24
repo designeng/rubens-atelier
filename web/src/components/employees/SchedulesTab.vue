@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import type { ConversationOut, EmployeeOut, ScheduleOut } from "../../api/types";
 import { itemHash, useBoardStore } from "../../composables/useBoard";
+import { changedFields, draftKey, drafts } from "../../drafts";
 import { dateTime, WEEKDAYS, whenText } from "../../employees";
 import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
@@ -34,10 +35,34 @@ const nameOf = (id: string) => props.employees.find((e) => e.id === id)?.name ??
 const chatOf = (id: string) => props.conversations.find((c) => c.id === id)?.contact ?? "a colleague";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const hasMail = computed(() => !!active.value.find((e) => e.slug === employee.value)?.connectors.includes("mail"));
-watch(employee, () => {
+// Picked by hand, not restored from a draft: the chat and the mailbox belong to the previous employee.
+function onEmployee() {
   target.value = "";
   if (kind.value === "mail" && !hasMail.value) kind.value = "repeat";
+}
+
+// The open form is kept in the browser until the schedule is added or discarded: another tab unmounts it.
+const fields = { employee, title, body, kind, time, days, at, target, budget };
+type Form = { [K in keyof typeof fields]: (typeof fields)[K]["value"] };
+const form = computed(() => Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.value])) as Form);
+const base = ref<Form>({ ...form.value });
+const key = draftKey.schedule(b.slug.value);
+const dirty = computed(() => formOpen.value && !!changedFields(form.value, base.value));
+watch(form, (now) => {
+  if (formOpen.value) drafts.set(key, dirty.value ? now : null);
 });
+function fill(values: Form) {
+  for (const k of Object.keys(fields) as (keyof Form)[]) (fields[k] as { value: unknown }).value = values[k];
+}
+const kept = drafts.get<Form>(key);
+if (kept) {
+  fill({ ...form.value, ...kept });
+  formOpen.value = true;
+}
+function closeForm() {
+  drafts.clear(key);
+  formOpen.value = false;
+}
 
 async function guarded(work: () => Promise<unknown>) {
   busy.value = true;
@@ -57,6 +82,8 @@ onMounted(() => guarded(async () => {}));
 function add() {
   employee.value = active.value[0]?.slug ?? "";
   title.value = body.value = at.value = "";
+  onEmployee();
+  base.value = { ...form.value };
   formOpen.value = true;
 }
 
@@ -76,7 +103,7 @@ const save = () =>
           ? { time: time.value, weekdays: days.value }
           : { at: new Date(at.value).toISOString() }),
     });
-    formOpen.value = false;
+    closeForm();
   });
 
 const setActive = (s: ScheduleOut, on: boolean) => guarded(() => b.api.setScheduleActive(s.id, on));
@@ -125,7 +152,7 @@ function remove(s: ScheduleOut) {
     </Field>
     <div class="field-row">
       <Field label="Employee" for="schEmployee">
-        <select id="schEmployee" v-model="employee" required>
+        <select id="schEmployee" v-model="employee" required @change="onEmployee">
           <option v-for="e in active" :key="e.id" :value="e.slug">{{ e.name }}</option>
         </select>
       </Field>
@@ -160,7 +187,7 @@ function remove(s: ScheduleOut) {
     </Field>
     <div class="row">
       <span class="spacer"></span>
-      <button type="button" class="btn" @click="formOpen = false">Cancel</button>
+      <button type="button" class="btn" @click="closeForm">{{ dirty ? "Discard" : "Cancel" }}</button>
       <button type="submit" class="btn primary" :disabled="busy">Add</button>
     </div>
   </form>

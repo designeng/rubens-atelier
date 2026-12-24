@@ -298,7 +298,7 @@ async def test_a_rejected_action_is_not_carried_out_and_the_employee_learns_why(
     with pytest.raises(DecisionError):
         await approvals.approve(db, action.id, action.digest, "Ann")
     assert not await toolbox.execute(db, action.id) and mail.sent == []
-    await office.answer("rework")
+    await office.answer("rework", "Write it anew")
     assert "Too formal" in office.agent.specs[1].prompt
 
 

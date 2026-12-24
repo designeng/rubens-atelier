@@ -43,6 +43,8 @@ from .workflow import DONE, State, Workflow
 log = logging.getLogger(__name__)
 
 BACKLOG = "backlog"  # to_state of the event that returns an item to the backlog
+# Options that start a paid run which has only the person's words to go on.
+NEEDS_COMMENT = ("answered", "rework")
 COMMENT = "comment"  # verdict of the event that sends a role back to read a person's comments
 # A comment for an agent is an artifact with a name of its own, so later roles read them all.
 # Its `run_id` is the run it was delivered to; None means it still waits for one.
@@ -191,6 +193,8 @@ class Engine:
                 raise EngineError(f"request was already answered: {req.answer}")
             if option not in req.options:
                 raise EngineError(f"option must be one of {req.options}")
+            if option in NEEDS_COMMENT and not comment.strip():
+                raise EngineError(f"{option!r} needs a comment: the next agent run would have nothing new to go on")
             req.answer, req.comment, req.answered_by, req.answered_at = option, comment, actor, utcnow()
             if comment.strip():
                 s.add(Artifact(item_id=req.item_id, name=f"human:{req.state}", content=f"{option}: {comment}"))

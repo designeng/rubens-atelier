@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { ItemDetail } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
+import { changedFields, draftKey, drafts } from "../../drafts";
 import Field from "../ui/Field.vue";
 
 // Edit the story in place. A step waiting for a slot picks the changes up when it starts,
@@ -10,12 +11,21 @@ const props = defineProps<{ item: ItemDetail }>();
 const emit = defineEmits<{ close: [] }>();
 
 const b = useBoardStore();
-const draft = ref({
+const base = {
   title: props.item.title,
   body: props.item.body,
   priority: props.item.priority,
   blocked_by: [...props.item.blocked_by],
-});
+};
+// Only the changed fields are kept, so a draft picked up later doesn't undo what changed elsewhere meanwhile.
+const key = draftKey.editItem(b.slug.value, props.item.id);
+const draft = ref({ ...base, ...drafts.get<Partial<typeof base>>(key) });
+const dirty = computed(() => changedFields(draft.value, base));
+watch(dirty, (changed) => drafts.set(key, changed));
+function cancel(): void {
+  drafts.clear(key);
+  emit("close");
+}
 // Items of the project that can be picked as blockers (the server rejects cycles).
 const blockerChoices = computed(() => Object.values(b.board.value ?? {}).flat().filter((x) => x.id !== props.item.id));
 const editError = ref("");
@@ -37,6 +47,7 @@ async function saveEdit(): Promise<void> {
       priority: d.priority,
       blocked_by: d.blocked_by,
     });
+    drafts.clear(key);
     emit("close");
   } catch (e) {
     editError.value = e instanceof Error ? e.message : String(e);
@@ -63,7 +74,7 @@ async function saveEdit(): Promise<void> {
     <div class="row">
       <span class="err">{{ editError }}</span>
       <span class="spacer"></span>
-      <button type="button" class="btn" @click="emit('close')">Cancel</button>
+      <button type="button" class="btn" @click="cancel()">{{ dirty ? "Discard changes" : "Cancel" }}</button>
       <button type="submit" class="btn primary" :disabled="editBusy">Save changes</button>
     </div>
   </form>
