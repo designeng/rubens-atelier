@@ -1,19 +1,20 @@
-"""Mail connector: one mailbox, whose letters employees of one project search, read and answer.
+"""Mail connector: one mailbox, which employees of one project search, read, answer and write from.
 
 It speaks IMAP and SMTP over TLS, by default to Gmail with an app password. Employees see one folder
-(HARNESS_MAIL_FOLDER, in Gmail a label will do) and can only answer a letter in it, to the address it
-came from: the recipient is among the arguments a person approves, and is checked against the letter
-both before it is proposed and before it is sent. Reading leaves letters unread.
+(HARNESS_MAIL_FOLDER, in Gmail a label will do). Nothing goes out without a person's approval of its
+recipient, subject and text. A reply goes to the address the letter came from, which is checked against
+the letter both before it is proposed and before it is sent; a new letter goes to one address the
+employee names. Reading leaves letters unread.
 
-Each employee has rules of its own (MailRules): whose letters it sees and answers, whether programs get
-answers, how many replies a day it may send and how they are signed. A letter from a sender the rules
+Each employee has rules of its own (MailRules): whose letters it sees and whom it writes to, whether programs
+get answers, how many letters a day it may send and how they are signed. A letter from a sender the rules
 keep out doesn't exist for that employee. The rules go by what the letter says about its sender, which
 anybody can forge: they narrow what reaches the agent, they don't authenticate it.
 
 `new_letters` tells what has arrived since a cursor, so that an employee can be started on new mail
 without a model looking for it (see app/schedules.py).
 
-A reply carries the action's id in its Message-ID, so that after a broken connection `verify` can
+A sent letter carries the action's id in its Message-ID, so that after a broken connection `verify` can
 look for it among the sent letters.
 """
 
@@ -50,6 +51,7 @@ HEADERS = (
     "FROM REPLY-TO TO SUBJECT DATE MESSAGE-ID REFERENCES AUTO-SUBMITTED PRECEDENCE LIST-ID LIST-UNSUBSCRIBE RETURN-PATH"
 )
 _SENDER = re.compile(r"(?:[^@\s<>,;]+@)?[\w-]+(?:\.[\w-]+)+")  # an address or a domain
+_RECIPIENT = re.compile(r"[^@\s<>,;:\"()\[\]\\]+@[\w-]+(?:\.[\w-]+)+")  # one bare address
 
 
 class MailSettings(BaseSettings):
@@ -78,8 +80,8 @@ class MailRules(BaseModel):
     allowed: list[str] = Field(default_factory=list, max_length=200)  # empty: anybody not blocked
     blocked: list[str] = Field(default_factory=list, max_length=200)  # wins over `allowed`
     skip_automated: bool = True  # no replies to mailing lists, auto-responders, bounces, no-reply addresses
-    daily_limit: int | None = Field(default=None, ge=1, le=1000)  # replies in 24 hours
-    signature: str = Field(default="", max_length=1000)  # ends every reply
+    daily_limit: int | None = Field(default=None, ge=1, le=1000)  # replies and new letters in 24 hours
+    signature: str = Field(default="", max_length=1000)  # ends every letter
 
     @field_validator("allowed", "blocked")
     @classmethod
@@ -169,9 +171,34 @@ class Mail(Connector):
                 run=self.reply,
                 effect="write",
                 check=self.check_reply,
-                verify=self.verify_reply,
+                verify=self.verify_sent,
                 prepare=self.sign,
                 daily_limit=self.daily_limit,
+                shares_limit=("send",),
+            ),
+            Tool(
+                name="send",
+                description=(
+                    "Write a new letter to one address, as plain text, exactly as you write it: include the greeting "
+                    "and the signature. A standing signature, if you are given one, is added "
+                    "to what a person approves: don't repeat it. Use an address the task or a colleague gave you, "
+                    "never a guessed one. To answer a letter of the mailbox use `reply`."
+                ),
+                input_schema=_object(
+                    {
+                        "to": {"type": "string", "description": "One e-mail address, without a name"},
+                        "subject": {"type": "string"},
+                        "body": {"type": "string"},
+                    },
+                    ["to", "subject", "body"],
+                ),
+                run=self.send,
+                effect="write",
+                check=self.check_send,
+                verify=self.verify_sent,
+                prepare=self.sign,
+                daily_limit=self.daily_limit,
+                shares_limit=("reply",),
             ),
         )
 
@@ -226,7 +253,16 @@ class Mail(Connector):
             text = f"sent to {args['to']}"
         return Effect(text, ref=self._message_id(scope))
 
-    async def verify_reply(self, scope: Scope, args: dict[str, Any]) -> Effect | None:
+    async def check_send(self, scope: Scope, args: dict[str, Any]) -> None:
+        self._allow(scope)
+        self._new(scope, args)
+
+    async def send(self, scope: Scope, args: dict[str, Any]) -> Effect:
+        self._allow(scope)
+        await asyncio.to_thread(self._send, self._new(scope, args))
+        return Effect(f"sent to {args['to']}", ref=self._message_id(scope))
+
+    async def verify_sent(self, scope: Scope, args: dict[str, Any]) -> Effect | None:
         """Only a find proves something: a letter that isn't there may still be on its way."""
         message_id = self._message_id(scope)
         if not await asyncio.to_thread(self._is_sent, message_id):
@@ -359,10 +395,7 @@ class Mail(Connector):
 
     def _draft(self, scope: Scope, args: dict[str, Any]) -> EmailMessage:
         """The reply, ready to go. Whatever is wrong with it comes up here, before anything is sent."""
-        if not args["body"].strip():
-            raise ToolError("the body is empty")
-        if not args["subject"].strip() or re.search(r"[\x00-\x1f\x7f]", args["subject"]):
-            raise ToolError("the subject must be a single line of text")
+        _require_text(args)
         rules = _rules(scope)
         original = self._letter(args["id"], rules, headers_only=True)
         if why := self._unanswerable(original, rules):
@@ -371,6 +404,23 @@ class Mail(Connector):
         assert address
         if args["to"].strip().lower() != address.lower():
             raise ToolError(f"a reply to this letter goes to {address}, not to {args['to'][:100]!r}")
+        return self._compose(scope, address, args, parent=original)
+
+    def _new(self, scope: Scope, args: dict[str, Any]) -> EmailMessage:
+        """A new letter, ready to go; like `_draft`, it raises whatever is wrong with it."""
+        _require_text(args)
+        address = args["to"]
+        if not _RECIPIENT.fullmatch(address):
+            raise ToolError(f"`to` must be one e-mail address and nothing else, not {address[:100]!r}")
+        if address.lower() == self.config.address.lower():
+            raise ToolError("that is the mailbox's own address")
+        if not _rules(scope).permits(address):
+            raise ToolError(f"{address[:100]} is not an address you may write to")
+        return self._compose(scope, address, args)
+
+    def _compose(
+        self, scope: Scope, address: str, args: dict[str, Any], parent: EmailMessage | None = None
+    ) -> EmailMessage:
         draft = EmailMessage(policy=email.policy.SMTP)
         try:
             draft["From"] = Address(self.config.sender_name, addr_spec=self.config.address)
@@ -378,9 +428,9 @@ class Mail(Connector):
             draft["Subject"] = args["subject"]
             draft["Date"] = formatdate(localtime=False)
             draft["Message-ID"] = self._message_id(scope)
-            if parent := _ids(original["Message-ID"])[:1]:
-                draft["In-Reply-To"] = parent[0]
-                draft["References"] = " ".join([*_ids(original["References"])[-20:], *parent])
+            if parent is not None and (last := _ids(parent["Message-ID"])[:1]):
+                draft["In-Reply-To"] = last[0]
+                draft["References"] = " ".join([*_ids(parent["References"])[-20:], *last])
             draft.set_content(args["body"])
             draft.as_bytes()
         except (ValueError, UnicodeError, email.errors.MessageError) as e:
@@ -456,6 +506,13 @@ class _Html(HTMLParser):
     def handle_data(self, data: str) -> None:
         if not self.hidden:
             self.parts.append(re.sub(r"\s+", " ", data))
+
+
+def _require_text(args: dict[str, Any]) -> None:
+    if not args["body"].strip():
+        raise ToolError("the body is empty")
+    if not args["subject"].strip() or re.search(r"[\x00-\x1f\x7f]", args["subject"]):
+        raise ToolError("the subject must be a single line of text")
 
 
 def _rules(scope: Scope) -> MailRules:

@@ -79,6 +79,8 @@ class Tool:
     prepare: Callable[[Scope, dict[str, Any]], dict[str, Any]] | None = None
     # how many actions of this tool the employee may have carried out in 24 hours, None = no limit.
     daily_limit: Callable[[Scope], int | None] | None = None
+    # other tools of the connector whose actions count towards the same limit.
+    shares_limit: tuple[str, ...] = ()
 
 
 class Connector(Protocol):
