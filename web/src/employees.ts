@@ -17,21 +17,25 @@ export const ACTION_LABEL: Record<ActionStatus, { label: string; tone: "" | "ok"
 
 // Words for the writing tools of the built-in connectors and their fields. Anything else keeps its own name:
 // approval covers exactly what is shown, so nothing is renamed by guesswork.
-const TOOLS: Record<string, { label: string; fields: Record<string, string> }> = {
-  "mail.reply": { label: "Reply to a letter", fields: { id: "Letter id", to: "To", subject: "Subject", body: "Text" } },
-  "mail.send": { label: "Send a new letter", fields: { to: "To", subject: "Subject", body: "Text" } },
+const TOOLS: Record<string, { label: string; help: string; fields: Record<string, string> }> = {
+  "mail.reply": { label: "Reply to a letter", help: "Answers a letter from the mailbox.", fields: { id: "Letter id", to: "To", subject: "Subject", body: "Text" } },
+  "mail.send": { label: "Send a new letter", help: "Writes to an address it chooses.", fields: { to: "To", subject: "Subject", body: "Text" } },
   "espocrm.update_deal": {
     label: "Change a deal in the CRM",
+    help: "Changes a deal's stage, amount or close date.",
     fields: { id: "Record id", name: "Deal", version: "Record version", stage: "Stage", amount: "Amount", close_date: "Close date" },
   },
   "espocrm.add_note": {
     label: "Add a note in the CRM",
+    help: "Adds a note to a record.",
     fields: { type: "Record type", id: "Record id", name: "Record", text: "Note" },
   },
 };
 type ToolRef = Pick<ActionOut, "connector" | "tool">;
 
 export const toolLabel = (a: ToolRef): string => TOOLS[`${a.connector}.${a.tool}`]?.label ?? `${a.connector}.${a.tool}`;
+
+export const toolHelp = (a: ToolRef): string | undefined => TOOLS[`${a.connector}.${a.tool}`]?.help;
 
 export const fieldLabel = (a: ToolRef, field: string): string => {
   const fields = TOOLS[`${a.connector}.${a.tool}`]?.fields;

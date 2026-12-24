@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { ApiError } from "../api/client";
 import type { Repository } from "../api/types";
 import { useBoardStore } from "../composables/useBoard";
+import { slugOf } from "../employees";
+import { repoFromInput } from "../format";
+import { useFormErrors } from "../formErrors";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 import Icon from "./ui/Icon.vue";
@@ -14,7 +18,13 @@ const noRepo = ref(false); // only virtual employees work here
 const repo = ref("");
 const verify = ref("");
 const repos = ref<Repository[]>([]);
-const err = ref("");
+const { err, fields, reset, show, fail } = useFormErrors({ slug: "pSlug", repo: "pRepo", verify_command: "pVerify" });
+// The short name follows the repository until somebody writes their own.
+let suggested = "";
+watch(repo, (value) => {
+  const name = repoFromInput(value).split("/")[1];
+  if (name && slug.value === suggested) slug.value = suggested = slugOf(name);
+});
 const busy = ref(false);
 
 const gh = computed(() => b.github.value);
@@ -38,10 +48,12 @@ async function loadRepos() {
 }
 
 async function open() {
-  err.value = "";
+  reset();
   await loadInstallations();
   await loadRepos().catch(b.fail);
   dlg.value?.showModal();
+  await nextTick();
+  document.getElementById(noRepo.value ? "pSlug" : "pRepo")?.focus();
 }
 
 function reload() {
@@ -49,12 +61,11 @@ function reload() {
 }
 
 async function create() {
+  reset();
   const s = slug.value.trim();
-  const r = repo.value.trim();
-  if (!s || (!r && !noRepo.value)) {
-    err.value = noRepo.value ? "Slug is required" : "Slug and repository are required";
-    return;
-  }
+  const r = (repo.value = repoFromInput(repo.value));
+  if (!noRepo.value && !r) return show({ repo: "Repository: fill this in." });
+  if (!s) return show({ slug: "Short name: fill this in." });
   busy.value = true;
   try {
     await b.createProject(
@@ -68,9 +79,13 @@ async function create() {
           },
     );
     dlg.value?.close();
-    slug.value = repo.value = verify.value = "";
+    slug.value = repo.value = verify.value = suggested = "";
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e);
+    // The server's own refusals name no field: a taken name, or a repository it can't use.
+    const code = e instanceof ApiError && !Object.keys(e.fields).length ? e.status : 0;
+    if (code === 409) show({ slug: "Short name: another project already has it." });
+    else if (code === 422) show({ repo: (e as ApiError).message });
+    else fail(e);
   } finally {
     busy.value = false;
   }
@@ -81,10 +96,7 @@ defineExpose({ open });
 
 <template>
   <AppDialog ref="dlg" title="New project">
-    <form id="newProjectForm" novalidate @submit.prevent="create">
-      <Field label="Slug" for="pSlug" hint="Lowercase letters, digits and dashes.">
-        <input id="pSlug" v-model="slug" pattern="[a-z0-9-]+" autocomplete="off" aria-describedby="pSlug-hint" />
-      </Field>
+    <form id="newProjectForm" novalidate @submit.prevent="create" @input="reset">
       <label class="check">
         <input v-model="noRepo" type="checkbox" />
         <span>No repository: only virtual employees work here</span>
@@ -106,13 +118,26 @@ defineExpose({ open });
           <template v-else-if="!gh.configured">The GitHub App is not configured on the server.</template>
         </div>
       </Field>
-      <Field label="Repository" for="pRepo" hint="owner/name">
-        <input id="pRepo" v-model="repo" list="pRepos" autocomplete="off" aria-describedby="pRepo-hint" />
+      <Field label="Repository" for="pRepo" hint="owner/name, or paste its GitHub address." :error="fields.repo">
+        <input
+          id="pRepo"
+          v-model="repo"
+          list="pRepos"
+          autocomplete="off"
+          :aria-invalid="!!fields.repo"
+          aria-describedby="pRepo-hint"
+          @change="repo = repoFromInput(repo)"
+        />
         <datalist id="pRepos">
           <option v-for="r in repos" :key="r.full_name" :value="r.full_name"></option>
         </datalist>
       </Field>
-      <Field label="Verify command" for="pVerify" hint="Optional, e.g. make test. The harness runs it before review.">
+      </template>
+      <Field label="Slug" for="pSlug" hint="Lowercase letters, digits and dashes." :error="fields.slug">
+        <input id="pSlug" v-model="slug" pattern="[a-z0-9-]+" autocomplete="off" :aria-invalid="!!fields.slug" aria-describedby="pSlug-hint" />
+      </Field>
+      <template v-if="!noRepo">
+      <Field label="Verify command" for="pVerify" hint="Optional, e.g. make test. The harness runs it before review." :error="fields.verify_command">
         <input id="pVerify" v-model="verify" class="mono" aria-describedby="pVerify-hint" />
       </Field>
       </template>

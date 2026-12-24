@@ -73,7 +73,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   <GithubDialog ref="githubDialog" />
   <TelegramDialog ref="telegramDialog" />
   <NewProjectDialog ref="projectDialog" />
-  <NewItemDialog ref="itemDialog" />
+  <NewItemDialog ref="itemDialog" @add-employee="((b.newEmployee.value = true), b.setView('employees'))" />
   <TokenDialog ref="tokenDialog" />
   <Toasts />
 </template>

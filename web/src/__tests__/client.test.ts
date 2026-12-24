@@ -209,7 +209,7 @@ describe("createClient", () => {
     expect(err).toMatchObject({ message: "invalid or missing bearer token", status: 401 });
 
     const detail = [{ loc: ["body", "slug"], msg: "bad" }];
-    await expect(api(() => json({ detail }, 422)).listProjects()).rejects.toThrow(JSON.stringify(detail));
+    await expect(api(() => json({ detail }, 422)).listProjects()).rejects.toThrow("Short name: bad.");
 
     const notJson = () => new Response("<html>oops</html>", { status: 502, statusText: "Bad Gateway" });
     await expect(api(notJson).listProjects()).rejects.toThrow("Bad Gateway");

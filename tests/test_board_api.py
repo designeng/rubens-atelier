@@ -302,6 +302,7 @@ def test_update_project_settings(client):
 def test_update_project_validation(client):
     assert client.patch("/projects/missing", json={"verify_command": "make test"}).status_code == 404
     before = client.post("/projects", json={"slug": "app", "repo": "acme/app", "base_branch": "main"}).json()
+    before["warning"] = None  # said once, on creation
     for body in (
         {"slug": "x"},
         {"repo": "a/b"},

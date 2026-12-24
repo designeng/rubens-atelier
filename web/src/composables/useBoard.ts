@@ -80,6 +80,7 @@ export function useBoard() {
   const pendingActions = ref(0); // what virtual employees proposed and a person has to approve or check
   const employees = ref<EmployeeOut[]>([]); // the project's virtual employees, inactive ones too
   const view = ref<View>(parseView(location.hash));
+  const newEmployee = ref(false); // somebody asked for the New employee form from elsewhere
   const scheduler = ref<SchedulerStatus | null>(null);
   const sandboxProblem = ref(""); // why the worker's Bash sandbox can't start; empty when it can
   const openItemId = ref<string | null>(null);
@@ -328,7 +329,8 @@ export function useBoard() {
   }
 
   async function createProject(project: ProjectIn): Promise<void> {
-    await api.createProject(project);
+    const { warning } = await api.createProject(project);
+    if (warning) toasts.push(warning, "error");
     storage.set("project", project.slug);
     history.pushState(null, "", boardHash({ project: project.slug }));
     await loadProjects();
@@ -394,6 +396,7 @@ export function useBoard() {
     employees,
     view,
     setView,
+    newEmployee,
     doneLimit,
     scheduler,
     sandboxProblem,

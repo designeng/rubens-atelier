@@ -59,6 +59,13 @@ export function isRunning(p: Progress): boolean {
 // An agent step in the scheduler's queue: the operator may start it now (POST /items/{id}/run-now).
 export const canRunNow = (p: Progress): boolean => p.kind === "agent" && !!p.queued && !p.task_id;
 
+/** "owner/name" out of whatever was pasted from GitHub; anything else as typed. */
+export function repoFromInput(text: string): string {
+  const url = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/i;
+  const found = url.exec(text.trim());
+  return found ? `${found[1]}/${found[2]}` : text.trim();
+}
+
 // What a person may do with a story, by the column it is in; the server enforces the same.
 export const canCancel = (col: Column): boolean => col === "backlog" || col === "working" || col === "needs_human";
 export const canDelete = (col: Column): boolean => col === "backlog" || col === "failed";

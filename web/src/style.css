@@ -162,6 +162,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--s4); }
 .field > label, .field-label { font-size: var(--fs-md); font-weight: 600; }
 .field .hint { font-size: var(--fs-sm); color: var(--text-muted); }
+.field .field-err { font-size: var(--fs-sm); }
 .field input:not([type=checkbox]), .field select, .field textarea { width: 100%; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); }
 @media (max-width: 479px) { .field-row { grid-template-columns: 1fr; } }

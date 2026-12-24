@@ -4,6 +4,7 @@ import type { ConversationOut, EmployeeOut, ScheduleOut } from "../../api/types"
 import { itemHash, useBoardStore } from "../../composables/useBoard";
 import { changedFields, draftKey, drafts } from "../../drafts";
 import { dateTime, WEEKDAYS, whenText } from "../../employees";
+import { useFormErrors } from "../../formErrors";
 import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
 
@@ -14,6 +15,7 @@ const schedules = ref<ScheduleOut[]>([]);
 const loaded = ref(false);
 const busy = ref(false);
 const formOpen = ref(false);
+const { err, fields: wrong, reset, show, fail } = useFormErrors({ title: "schTitle", time: "schTime", at: "schAt", budget_usd: "schBudget" });
 
 const employee = ref("");
 const title = ref("");
@@ -80,6 +82,7 @@ async function guarded(work: () => Promise<unknown>) {
 onMounted(() => guarded(async () => {}));
 
 function add() {
+  reset();
   employee.value = active.value[0]?.slug ?? "";
   title.value = body.value = at.value = "";
   onEmployee();
@@ -87,9 +90,13 @@ function add() {
   formOpen.value = true;
 }
 
-const save = () =>
-  guarded(async () => {
-    if (kind.value === "repeat" && !days.value.length) throw new Error("Pick at least one day");
+async function save() {
+  reset();
+  if (!title.value.trim()) return show({ title: "Title: fill this in." });
+  if (kind.value === "repeat" && !days.value.length) return (err.value = "Pick at least one day.");
+  if (kind.value === "once" && !at.value) return show({ at: "When: fill this in." });
+  busy.value = true;
+  try {
     await b.api.createSchedule(b.slug.value, {
       employee: employee.value,
       title: title.value.trim(),
@@ -103,8 +110,13 @@ const save = () =>
           ? { time: time.value, weekdays: days.value }
           : { at: new Date(at.value).toISOString() }),
     });
-    closeForm();
-  });
+  } catch (e) {
+    busy.value = false;
+    return fail(e);
+  }
+  closeForm();
+  await guarded(async () => {});
+}
 
 const setActive = (s: ScheduleOut, on: boolean) => guarded(() => b.api.setScheduleActive(s.id, on));
 function remove(s: ScheduleOut) {
@@ -144,9 +156,11 @@ function remove(s: ScheduleOut) {
   </ul>
 
   <button v-if="!formOpen" type="button" class="btn primary" :disabled="!active.length" @click="add"><Icon name="plus" /> New schedule</button>
-  <form v-else @submit.prevent="save">
+  <form v-else novalidate @submit.prevent="save" @input="reset">
     <h3 class="section-title">New schedule</h3>
-    <Field label="Title" for="schTitle"><input id="schTitle" v-model="title" maxlength="280" required /></Field>
+    <Field label="Title" for="schTitle" :error="wrong.title">
+      <input id="schTitle" v-model="title" maxlength="280" required :aria-invalid="!!wrong.title" />
+    </Field>
     <Field label="What to do" for="schBody" hint="As in a task: what to look at and what to write.">
       <textarea id="schBody" v-model="body" rows="4" maxlength="20000" aria-describedby="schBody-hint"></textarea>
     </Field>
@@ -175,17 +189,18 @@ function remove(s: ScheduleOut) {
       <div class="row days">
         <label v-for="(d, i) in WEEKDAYS" :key="d" class="check"><input v-model="days" type="checkbox" :value="i" /> {{ d }}</label>
       </div>
-      <Field label="Time" for="schTime" :hint="`In ${zone}.`">
+      <Field label="Time" for="schTime" :hint="`In ${zone}.`" :error="wrong.time">
         <input id="schTime" v-model="time" type="time" required aria-describedby="schTime-hint" />
       </Field>
     </template>
-    <Field v-else label="When" for="schAt" :hint="`In ${zone}.`">
+    <Field v-else label="When" for="schAt" :hint="`In ${zone}.`" :error="wrong.at">
       <input id="schAt" v-model="at" type="datetime-local" required aria-describedby="schAt-hint" />
     </Field>
-    <Field label="Budget of one run, $" for="schBudget">
+    <Field label="Budget of one run, $" for="schBudget" :error="wrong.budget_usd">
       <input id="schBudget" v-model.number="budget" type="number" min="0.01" step="any" required />
     </Field>
     <div class="row">
+      <span class="err" role="alert">{{ err }}</span>
       <span class="spacer"></span>
       <button type="button" class="btn" @click="closeForm">{{ dirty ? "Discard" : "Cancel" }}</button>
       <button type="submit" class="btn primary" :disabled="busy">Add</button>

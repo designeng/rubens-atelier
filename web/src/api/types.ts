@@ -26,6 +26,7 @@ export interface ProjectPatch {
 }
 
 export interface ProjectOut {
+  warning?: string | null;
   id: string;
   slug: string;
   repo: string | null; // null: no repository, only virtual employees work here

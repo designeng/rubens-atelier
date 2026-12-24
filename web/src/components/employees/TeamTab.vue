@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import type { ActionOut, Board, ConversationOut, EmployeeOptions, EmployeeOut, InviteOut, ItemOut, ScheduleOut } from "../../api/types";
 import { boardHash, itemHash, useBoardStore } from "../../composables/useBoard";
 import { dateTime, mayPropose, nextRun, workload } from "../../employees";
@@ -50,6 +50,15 @@ const cards = computed(() =>
       };
     }),
 );
+
+// "Add an employee" elsewhere on the board leads here.
+function openAsked() {
+  if (!b.newEmployee.value) return;
+  b.newEmployee.value = false;
+  form.value?.open(null);
+}
+onMounted(openAsked);
+watch(b.newEmployee, openAsked, { flush: "post" });
 
 const href = (i: ItemOut) => itemHash(i.id, "overview", b.slug.value, "employees");
 // The human states of workflows/duty.yaml, in words.

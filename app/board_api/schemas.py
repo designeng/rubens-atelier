@@ -61,6 +61,7 @@ class ProjectOut(Orm):
     scope_check: bool
     budget_usd: float | None
     spent_usd: float = 0.0
+    warning: str | None = Field(default=None, description="Set on creation when the repository couldn't be checked")
 
 
 class ItemIn(BaseModel):
