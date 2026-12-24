@@ -1,0 +1,515 @@
+"""What happens to a chat message: who may write, the employee's turn, sending the answer."""
+
+import asyncio
+import contextlib
+import hashlib
+import logging
+import secrets
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from redis.asyncio import Redis
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from .. import employees, memory
+from ..budget import project_spending
+from ..config import settings
+from ..db import ChatMessage, Contact, Conversation, Database, Employee, Project, aware, new_id, utcnow
+from ..execution import execute_task
+from ..models import EmployeeRef, FailureReason, TaskCreate, TaskInfo, TaskStatus
+from ..providers import reports_cost, resumable, run_routed
+from ..runner import AgentRunner
+from ..scheduler import Scheduler
+from ..store import TaskStore
+from . import Incoming, Messenger, MessengerError, SendError
+
+log = logging.getLogger(__name__)
+
+INVITE_TTL = 24 * 3600
+BOT_KEY = "harness:chat:bot"  # url prefix of invites, set by the running bot
+MAX_ATTEMPTS = 3  # turns that died with their process before the message is given up
+HISTORY_MESSAGES = 30  # a new session reads this much of the conversation so far
+HISTORY_LIMIT = 12_000  # characters
+RETRY_DELAYS = (5, 30, 120, 600, 3600)  # seconds between attempts to send an answer
+TYPING_SECONDS = 4.0
+
+TEXTS = {
+    "en": {
+        "hello": (
+            "Hello, I'm {name}. Write your question or task here. /new starts a new topic.\n"
+            "Our conversation is stored, and the people who run this system can read it."
+        ),
+        "need_invite": "This invite is not valid (any more). Ask a colleague for a new one.",
+        "new_topic": "New topic. I no longer take what we discussed before into account.",
+        "text_only": "I can only read text so far.",
+        "inactive": "I'm not taking tasks at the moment. Please ask a colleague.",
+        "budget": "The project's budget is used up, so I can't answer. Please ask a colleague.",
+        "later": "I can't answer right now: the limit is reached or agents are paused. Please write again later.",
+        "failed": "I couldn't finish the answer. Please try again or put it differently.",
+    },
+    "ru": {
+        "hello": (
+            "Здравствуйте, меня зовут {name}. Напишите сюда вопрос или задачу. /new — начать новую тему.\n"
+            "Переписка сохраняется, её могут прочитать администраторы системы."
+        ),
+        "need_invite": "Приглашение не подходит или уже использовано. Попросите у коллег новое.",
+        "new_topic": "Новая тема. То, что мы обсуждали раньше, я больше не учитываю.",
+        "text_only": "Пока я понимаю только текст.",
+        "inactive": "Сейчас я не беру задачи. Обратитесь, пожалуйста, к коллегам.",
+        "budget": "Бюджет проекта исчерпан, поэтому ответить не получится. Обратитесь, пожалуйста, к коллегам.",
+        "later": "Сейчас не могу ответить: исчерпан лимит или работа агентов приостановлена. Напишите позже.",
+        "failed": "Не получилось подготовить ответ. Попробуйте ещё раз или сформулируйте иначе.",
+    },
+}
+
+
+def say(language: str, key: str, **values: str) -> str:
+    return TEXTS["ru" if language.lower().startswith("ru") else "en"][key].format(**values)
+
+
+def _invite_key(code: str) -> str:
+    return f"harness:chat:invite:{hashlib.sha256(code.encode()).hexdigest()}"
+
+
+async def create_invite(redis: Redis, employee_id: str) -> tuple[str, datetime]:
+    code = secrets.token_urlsafe(24)  # allowed in a Telegram link: [A-Za-z0-9_-], up to 64
+    await redis.set(_invite_key(code), employee_id, ex=INVITE_TTL)
+    return code, utcnow() + timedelta(seconds=INVITE_TTL)
+
+
+def split(text: str, limit: int) -> list[str]:
+    """Parts of at most `limit` UTF-16 units (what Telegram counts), cut at line ends or spaces."""
+    parts = []
+    while text:
+        size = end = 0
+        for char in text:
+            size += 2 if ord(char) > 0xFFFF else 1
+            if size > limit:
+                break
+            end += 1
+        if end < len(text):
+            cut = max(text.rfind("\n", 0, end), text.rfind(" ", 0, end))
+            end = cut if cut > end // 2 else end
+        if part := text[:end].strip():
+            parts.append(part)
+        text = text[end:].lstrip()
+    return parts
+
+
+class ChatService:
+    def __init__(
+        self, db: Database, store: TaskStore, messenger: Messenger, worker_id: str, runner: AgentRunner = run_routed
+    ):
+        self.db, self.store, self.messenger = db, store, messenger
+        self.worker_id, self.runner = worker_id, runner
+        self.scheduler = Scheduler(store.r, _no_dispatch)
+        self.wake = asyncio.Event()  # a message to answer
+        self.outgoing = asyncio.Event()  # an answer to send
+
+    # Receiving
+
+    async def receive(self, msg: Incoming) -> None:
+        """Store the message, or handle the command. Only a known person's chat gets an answer; the
+        exception is /start, which anybody may send to the bot."""
+        if not msg.private:
+            return
+        command, _, argument = (msg.text or "").strip().partition(" ")
+        if command == "/start":
+            await self._start(msg, argument.strip())
+            return
+        async with self.db.session() as s:
+            conversation = await self._conversation(s, msg)
+            if conversation is None:
+                return
+            if msg.text is None:
+                await self._say(msg, "text_only")
+                return
+            if command == "/new":
+                conversation.session_id = conversation.context_tokens = None
+                conversation.topic_from = utcnow()
+                await s.commit()
+                await self._say(msg, "new_topic")
+                return
+            insert = pg_insert if s.get_bind().dialect.name == "postgresql" else sqlite_insert
+            await s.execute(
+                insert(ChatMessage)
+                .values(
+                    conversation_id=conversation.id, direction="in", external_id=msg.external_id, text=msg.text,
+                    attempts=0, created_at=utcnow(),
+                )
+                .on_conflict_do_nothing()  # delivered again after a crash
+            )
+            await s.commit()
+        self.wake.set()
+
+    async def _conversation(self, s, msg: Incoming) -> Conversation | None:
+        return await s.scalar(
+            select(Conversation)
+            .join(Contact, Contact.id == Conversation.contact_id)
+            .where(
+                Conversation.channel == self.messenger.name,
+                Conversation.chat_id == msg.chat_id,
+                Conversation.active,
+                Contact.external_id == msg.sender_id,
+            )
+        )
+
+    async def _start(self, msg: Incoming, code: str) -> None:
+        employee_id = await self.store.r.getdel(_invite_key(code)) if code else None
+        async with self.db.session() as s:
+            employee = await s.get(Employee, employee_id) if employee_id else None
+            if employee is None or not employee.active:
+                current = await self._conversation(s, msg)
+                if current is None:
+                    await self._say(msg, "need_invite")
+                    return
+                # Pressed Start again, or the invite's message came twice.
+                employee = await s.get_one(Employee, current.employee_id)
+            else:
+                await self._connect(s, msg, employee)
+                await s.commit()
+                log.info("chat: %s connected to employee %s", msg.sender_id, employee.slug)
+            name = employee.name
+        await self._say(msg, "hello", name=name)
+
+    async def _connect(self, s, msg: Incoming, employee: Employee) -> None:
+        channel = self.messenger.name
+        contact = await s.scalar(
+            select(Contact).where(
+                Contact.project_id == employee.project_id,
+                Contact.channel == channel,
+                Contact.external_id == msg.sender_id,
+            )
+        )
+        if contact is None:
+            contact = Contact(id=new_id(), project_id=employee.project_id, channel=channel, external_id=msg.sender_id)
+            s.add(contact)
+        contact.name, contact.language = msg.sender_name, msg.language
+        await s.flush()
+        # One chat talks to one employee: the new invite replaces the old one.
+        await s.execute(
+            update(Conversation)
+            .where(Conversation.channel == channel, Conversation.chat_id == msg.chat_id, Conversation.active)
+            .values(active=False)
+        )
+        conversation = await s.scalar(
+            select(Conversation).where(
+                Conversation.employee_id == employee.id, Conversation.contact_id == contact.id
+            )
+        )
+        if conversation is None:
+            conversation = Conversation(employee_id=employee.id, contact_id=contact.id, channel=channel)
+            s.add(conversation)
+        conversation.chat_id, conversation.active = msg.chat_id, True
+
+    async def _say(self, msg: Incoming, key: str, **values: str) -> None:
+        """A reply of the bot itself: worth one attempt, not stored."""
+        try:
+            await self.messenger.send(msg.chat_id, say(msg.language, key, **values))
+        except SendError as e:
+            log.warning("chat: reply not sent: %s", e)
+
+    # Answering
+
+    async def waiting(self) -> list[str]:
+        """Conversations with messages nobody has answered, the longest waiting first."""
+        async with self.db.session() as s:
+            rows = await s.scalars(
+                select(ChatMessage.conversation_id)
+                .join(Conversation, Conversation.id == ChatMessage.conversation_id)
+                .where(_UNANSWERED, Conversation.active, Conversation.channel == self.messenger.name)
+                .order_by(ChatMessage.id)
+            )
+            return list(dict.fromkeys(rows))
+
+    async def answer(self, conversation_id: str) -> None:
+        """One turn: the employee answers everything written since its last one."""
+        async with self.db.session() as s:
+            conversation = await s.get_one(Conversation, conversation_id)
+            contact = await s.get_one(Contact, conversation.contact_id)
+            employee = await s.get_one(Employee, conversation.employee_id)
+            project = await s.get_one(Project, employee.project_id)
+            messages = list(
+                await s.scalars(
+                    select(ChatMessage)
+                    .where(ChatMessage.conversation_id == conversation_id, _UNANSWERED)
+                    .order_by(ChatMessage.id)
+                )
+            )
+            if not messages:
+                return
+            exhausted = messages[0].attempts >= MAX_ATTEMPTS
+            for m in messages:
+                m.attempts += 1
+            await s.commit()
+            spent = (await project_spending(s, project.id)).project if project.budget_usd is not None else 0.0
+
+        model = employee.model or settings.default_model
+        left = None if project.budget_usd is None else project.budget_usd - spent
+        refusal = None
+        if exhausted:
+            refusal = "failed"
+        elif not employee.active:
+            refusal = "inactive"
+        elif left is not None and (left <= 0 or not reports_cost(model)):
+            refusal = "budget"
+        elif (await self.scheduler.capacity())[0] <= 0:
+            refusal = "later"
+        if refusal:
+            await self._finish(conversation, messages, say(contact.language, refusal))
+            return
+
+        limit = settings.resume_max_context_tokens
+        small = not limit or (conversation.context_tokens or 0) <= limit
+        session = resumable(conversation.session_id, model) if small else None
+        cap = settings.chat_max_budget_usd if left is None else min(left, settings.chat_max_budget_usd)
+        cost = 0.0
+        async with self._typing(conversation.chat_id):
+            while True:
+                prompt = _new_messages(contact, messages)
+                if session is None:
+                    prompt = await self._opening(conversation, contact, employee, project, messages) + prompt
+                spec = TaskCreate(
+                    prompt=prompt,
+                    employee=EmployeeRef(project=project.slug, slug=employee.slug, connectors=employee.connectors),
+                    resume_session=session,
+                    model=model,
+                    max_turns=settings.chat_max_turns,
+                    max_budget_usd=cap,
+                    timeout_seconds=settings.chat_timeout_seconds,
+                    metadata={"project": project.slug, "conversation_id": conversation.id},
+                )
+                task_id = await self.store.create(spec)
+                await execute_task(task_id, self.store, self.worker_id, runner=self.runner)
+                info = await self.store.get(task_id)
+                limited = bool((await self.store.get_raw(task_id) or {}).get("rate_limited"))
+                cost += (info.cost_usd if info else None) or 0.0
+                cap -= cost
+                broken = (FailureReason.model_error, FailureReason.crashed)
+                if session and info and info.failure_reason in broken and cap > 0 and not limited:
+                    # Its session may be gone (another host, a recreated container): start over.
+                    log.warning("chat %s: session not resumed, starting a new one: %s", conversation.id, info.error)
+                    session = None
+                    continue
+                break
+
+        text = (info.result or "").strip() if info and info.status == TaskStatus.succeeded else ""
+        if not text:
+            log.warning("chat %s: no answer from task %s: %s", conversation.id, task_id, info and info.error)
+            text = say(contact.language, "later" if limited else "failed")
+        await self._finish(conversation, messages, text, task_id=task_id, info=info, cost=cost)
+
+    async def _finish(
+        self,
+        before: Conversation,
+        messages: Sequence[ChatMessage],
+        text: str,
+        task_id: str | None = None,
+        info: TaskInfo | None = None,
+        cost: float | None = None,
+    ) -> None:
+        now = utcnow()
+        async with self.db.session() as s:
+            conversation = await s.get_one(Conversation, before.id, with_for_update=True)
+            await s.execute(
+                update(ChatMessage).where(ChatMessage.id.in_([m.id for m in messages])).values(handled_at=now)
+            )
+            for i, part in enumerate(split(text, self.messenger.max_text)):
+                s.add(
+                    ChatMessage(
+                        conversation_id=conversation.id, direction="out", text=part, task_id=task_id,
+                        cost_usd=cost if i == 0 else None, next_attempt_at=now, created_at=now,
+                    )
+                )
+            # Not if the person started a new topic meanwhile: this session belongs to the old one.
+            if info and info.session_id and conversation.topic_from == before.topic_from:
+                conversation.session_id, conversation.context_tokens = info.session_id, info.context_tokens
+            await s.commit()
+        self.outgoing.set()
+
+    async def _opening(
+        self,
+        conversation: Conversation,
+        contact: Contact,
+        employee: Employee,
+        project: Project,
+        messages: Sequence[ChatMessage],
+    ) -> str:
+        """What a new session has to know: the role, the memory and the conversation so far."""
+        template = (settings.prompts_dir / "chat.md").read_text()
+        prompt = employees.render_prompt(template, employee, project.slug)
+        async with self.db.session() as s:
+            prompt += await memory.render(s, project.id, employee.id)
+            query = select(ChatMessage).where(
+                ChatMessage.conversation_id == conversation.id, ChatMessage.id < messages[0].id
+            )
+            if conversation.topic_from:
+                query = query.where(ChatMessage.created_at >= conversation.topic_from)
+            earlier = list(await s.scalars(query.order_by(ChatMessage.id.desc()).limit(HISTORY_MESSAGES)))
+        lines: list[str] = []
+        size = 0
+        for m in earlier:  # the newest first, as many as fit
+            line = f"{_name(contact) if m.direction == 'in' else 'You'}: {m.text}"
+            size += len(line)
+            if size > HISTORY_LIMIT:
+                break
+            lines.append(line)
+        if lines:
+            history = "\n\n".join(reversed(lines))
+            prompt += f"\n<conversation_so_far>\n{history}\n</conversation_so_far>\n"
+        return prompt + "\n"
+
+    @contextlib.asynccontextmanager
+    async def _typing(self, chat_id: str):
+        async def show() -> None:
+            while True:
+                with contextlib.suppress(Exception):  # a nicety: the answer doesn't depend on it
+                    await self.messenger.typing(chat_id)
+                await asyncio.sleep(TYPING_SECONDS)
+
+        task = asyncio.create_task(show())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    # Sending
+
+    async def deliver(self) -> int:
+        """Send the answers that are due, in order within a chat; how many were accepted. At least
+        once: a crash between sending and noting it sends the message again."""
+        async with self.db.session() as s:
+            rows = (
+                await s.execute(
+                    select(ChatMessage, Conversation.chat_id)
+                    .join(Conversation, Conversation.id == ChatMessage.conversation_id)
+                    .where(
+                        ChatMessage.direction == "out",
+                        ChatMessage.next_attempt_at.is_not(None),
+                        Conversation.active,
+                        Conversation.channel == self.messenger.name,
+                    )
+                    .order_by(ChatMessage.id)
+                )
+            ).all()
+        held: set[str] = set()  # chats whose earlier message is still to be sent
+        sent = 0
+        for message, chat_id in rows:
+            if message.conversation_id in held:
+                continue
+            if aware(message.next_attempt_at) > utcnow():
+                held.add(message.conversation_id)
+                continue
+            values: dict = {"attempts": message.attempts + 1, "next_attempt_at": None}
+            try:
+                await self.messenger.send(chat_id, message.text)
+                values |= {"handled_at": utcnow(), "error": None}
+                sent += 1
+            except SendError as e:
+                values["error"] = str(e)[:200]
+                log.warning("chat %s: answer not sent: %s", message.conversation_id, e)
+                if not e.permanent and message.attempts < len(RETRY_DELAYS):
+                    delay = max(RETRY_DELAYS[message.attempts], e.retry_after or 0)
+                    values["next_attempt_at"] = utcnow() + timedelta(seconds=delay)
+                    held.add(message.conversation_id)
+            async with self.db.session() as s:
+                await s.execute(update(ChatMessage).where(ChatMessage.id == message.id).values(**values))
+                await s.commit()
+        return sent
+
+    # The process's loops
+
+    async def answer_loop(self) -> None:
+        """Up to `chat_max_agents` turns at once, one per conversation."""
+        busy: dict[str, asyncio.Task] = {}
+
+        async def turn(conversation_id: str) -> None:
+            try:
+                await self.answer(conversation_id)
+            except Exception:
+                log.exception("chat %s: turn failed", conversation_id)
+                await asyncio.sleep(1)  # its message is still waiting: don't spin
+            finally:
+                busy.pop(conversation_id, None)
+                self.wake.set()  # more may have been written meanwhile
+
+        try:
+            while True:
+                self.wake.clear()
+                try:
+                    waiting = await self.waiting()
+                except Exception:
+                    log.exception("chat: looking for messages failed")
+                    waiting = []
+                for conversation_id in waiting:
+                    if len(busy) >= settings.chat_max_agents:
+                        break
+                    if conversation_id not in busy:
+                        busy[conversation_id] = asyncio.create_task(turn(conversation_id))
+                await _wait(self.wake, 10)
+        finally:
+            tasks = list(busy.values())
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def deliver_loop(self) -> None:
+        while True:
+            self.outgoing.clear()
+            try:
+                await self.deliver()
+            except Exception:
+                log.exception("chat: sending failed")
+            await _wait(self.outgoing, 5)  # retries become due without an event
+
+    async def receive_loop(self) -> None:
+        while True:
+            try:
+                incoming = await self.messenger.receive()
+            except Exception as e:
+                # Of others only the type: their text may hold the URL, and the URL the token.
+                log.warning("chat: receiving failed: %s", e if isinstance(e, MessengerError) else type(e).__name__)
+                await asyncio.sleep(5)
+                continue
+            for msg in incoming:
+                await self._store(msg)
+
+    async def _store(self, msg: Incoming) -> None:
+        """The next `receive` confirms the message, so it must be stored by then. If that can't be
+        done the process ends unconfirmed, and gets the message again after its restart."""
+        for delay in (1, 5, 15, 30):
+            try:
+                return await self.receive(msg)
+            except Exception:
+                log.exception("chat: storing a message failed, trying again")
+                await asyncio.sleep(delay)
+        await self.receive(msg)
+
+
+_UNANSWERED = (ChatMessage.direction == "in") & ChatMessage.handled_at.is_(None)
+
+
+async def _wait(event: asyncio.Event, seconds: float) -> None:
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(seconds):
+            await event.wait()
+
+
+async def _no_dispatch(item_id: str, version: int) -> None:
+    raise RuntimeError("the chat process dispatches no steps")
+
+
+def _name(contact: Contact) -> str:
+    return contact.name.replace("<", "").replace(">", "").replace('"', "")
+
+
+def _new_messages(contact: Contact, messages: Sequence[ChatMessage]) -> str:
+    # In tags, so that a text beginning with "/" isn't taken for a command of Claude Code.
+    return "\n".join(
+        f'<message from="{_name(contact)}" at="{aware(m.created_at):%Y-%m-%d %H:%M} UTC">\n{m.text}\n</message>'
+        for m in messages
+    )

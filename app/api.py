@@ -21,6 +21,7 @@ from starlette.types import Receive, Scope, Send
 
 from . import board_api, checks, employees, mcp_server, memory, metrics, sandbox_check, terminal, webhooks, workspaces
 from .archive import events_after, load_transcript
+from .chat import api as chat_api
 from .config import settings
 from .db import Database
 from .engine import Engine, celery_enqueue
@@ -141,6 +142,7 @@ app.router.routes.append(Route("/mcp", McpEndpoint(), methods=["GET", "POST", "D
 app.include_router(board_api.router, dependencies=[Depends(require_token)])
 app.include_router(memory.router, dependencies=[Depends(require_token)])
 app.include_router(employees.router, dependencies=[Depends(require_token)])
+app.include_router(chat_api.router, dependencies=[Depends(require_token)])
 app.include_router(board_api.page)
 # Signed by GitHub with the webhook secret instead of the bearer token.
 app.include_router(webhooks.router)

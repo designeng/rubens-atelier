@@ -65,6 +65,13 @@ async def prepare_workspace(
             raise RuntimeError(f"workspace {spec.workspace_key} has not been prepared")
         return Workspace(cwd, spec.prompt, spec.resume_session)
 
+    if spec.employee:
+        # One empty directory for all: their agents have no file tools, and Claude Code finds a
+        # session only from the directory it was started in.
+        cwd = (settings.workspaces_root / ".employees").resolve()
+        cwd.mkdir(parents=True, exist_ok=True)
+        return Workspace(cwd, spec.prompt, spec.resume_session)
+
     cwd = (settings.workspaces_root / task_id).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     if spec.issue:

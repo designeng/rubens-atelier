@@ -12,6 +12,8 @@ what the factory is about: projects, the work graph, and the history of every st
   item_events       every state change, for the board and for loop guards
   webhook_deliveries  events for the outgoing webhook and channels, and their delivery
   task_transcripts  a finished run's harness task and event stream, kept after Redis expires them
+  contacts          people who talk to employees in a messenger
+  conversations     a contact's chat with one employee, and its messages in chat_messages
   notes             project memory: lessons agents propose and people approve, put into later prompts
 
 The schema is versioned with Alembic: change a model here, then `make revision m="..."`.
@@ -23,7 +25,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -236,6 +238,64 @@ class Note(Base):
     origin_note_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Contact(Base):
+    """A person who writes to a project's employees in a messenger (see app/chat/)."""
+
+    __tablename__ = "contacts"
+    __table_args__ = (UniqueConstraint("project_id", "channel", "external_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    channel: Mapped[str] = mapped_column(String(40))  # the messenger, e.g. telegram
+    external_id: Mapped[str] = mapped_column(String(100))  # the person's id there
+    name: Mapped[str] = mapped_column(String(100))
+    language: Mapped[str] = mapped_column(String(10), default="")
+    # A customer rather than a colleague. Nothing sets it yet: invites are for colleagues.
+    external: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "contact_id"),
+        # A chat leads to one employee at a time.
+        Index(
+            "ix_conversations_active_chat", "channel", "chat_id", unique=True,
+            postgresql_where=text("active"), sqlite_where=text("active"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    channel: Mapped[str] = mapped_column(String(40))
+    chat_id: Mapped[str] = mapped_column(String(100))
+    active: Mapped[bool] = mapped_column(default=True)  # False: the bot ignores the person here
+    session_id: Mapped[str | None] = mapped_column(String(100))  # the agent's, to continue
+    context_tokens: Mapped[int | None]  # what the session's last request read
+    topic_from: Mapped[datetime | None]  # /new: earlier messages are left out of new sessions
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (UniqueConstraint("conversation_id", "external_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"))
+    direction: Mapped[str] = mapped_column(String(3))  # in: from the person | out: from the employee
+    external_id: Mapped[str | None] = mapped_column(String(100))  # in: the messenger's id
+    text: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(32))  # out: the harness task that wrote it
+    cost_usd: Mapped[float | None]  # out: of the turn, on its first message
+    attempts: Mapped[int] = mapped_column(default=0)  # in: turns begun | out: attempts to send
+    next_attempt_at: Mapped[datetime | None]  # out: None = sent or given up
+    error: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    handled_at: Mapped[datetime | None]  # in: answered | out: sent
 
 
 class WebhookDelivery(Base):

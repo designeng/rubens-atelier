@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     # Connectors virtual employees may be given (JSON list; see app/connectors/): "knowledge" or a
     # dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
     connectors: list[str] = []
+    # Chats with virtual employees (python -m app.chat): turns at once, on top of max_agents, and what
+    # one turn may take.
+    chat_max_agents: int = 2
+    chat_max_turns: int = 20
+    chat_max_budget_usd: float = 1.0
+    chat_timeout_seconds: int = 600
     # Bearer token for the HTTP API. Empty = only requests from this machine (loopback client,
     # loopback Host, no foreign Origin) are accepted: enough for local dev, set it anywhere else.
     api_token: str = ""

@@ -202,6 +202,13 @@ async def create_employee(
     return await _call("POST", f"/projects/{project}/employees", json=body)
 
 
+@mcp.tool(annotations=WRITE)
+async def invite_to_chat(employee_id: str) -> dict:
+    """A one-time invite, valid for a day, with which a colleague can talk to the employee in Telegram:
+    open `url`, or send `command` to the bot. Whoever uses it first gets in: give it to that person only."""
+    return await _call("POST", f"/employees/{employee_id}/invites")
+
+
 # Board and stories
 
 

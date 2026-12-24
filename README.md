@@ -179,7 +179,7 @@ Factory state lives in Postgres. Redis still holds the queue, agent events and l
 
 ## Virtual employees
 
-Besides coding agents, a project can have virtual employees: agents with a role (`support`, `sales`) that do tasks without a repository. An employee's only tools are its connectors, plugins listed in `HARNESS_CONNECTORS`; it has no shell, files or internet. It works through [workflows/duty.yaml](workflows/duty.yaml): it asks in the inbox when it needs a decision, and a person accepts the result. For now connectors only read, so employees prepare texts and people send them. Setup, API and writing a connector: [docs/employees.ru.md](docs/employees.ru.md) (in Russian).
+Besides coding agents, a project can have virtual employees: agents with a role (`support`, `sales`) that do tasks without a repository. An employee's only tools are its connectors, plugins listed in `HARNESS_CONNECTORS`; it has no shell, files or internet. It works through [workflows/duty.yaml](workflows/duty.yaml): it asks in the inbox when it needs a decision, and a person accepts the result. Colleagues can also talk to it in Telegram: `python -m app.chat` (`make chat`) runs the bot, and one-time invites let people in. For now connectors only read, so employees prepare texts and people send them. Setup, API and writing a connector: [docs/employees.ru.md](docs/employees.ru.md) (in Russian).
 
 ## MCP server
 

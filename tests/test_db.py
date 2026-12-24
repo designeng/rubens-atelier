@@ -55,6 +55,8 @@ def _create_pre_alembic(conn, *, drop: str | None = None) -> None:
     items.constraints -= {fk.constraint for fk in items.c.employee_id.foreign_keys}
     items.indexes -= {i for i in items.indexes if "employee_id" in i.columns}
     items._columns.remove(items.c.employee_id)
+    for name in ("chat_messages", "conversations", "contacts"):  # migration 0014
+        legacy.remove(legacy.tables[name])
     legacy.remove(legacy.tables["employees"])
     legacy.tables["projects"].c.repo.nullable = False
     legacy.tables["runs"]._columns.remove(legacy.tables["runs"].c.model)  # migration 0006

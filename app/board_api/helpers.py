@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 
-from ..budget import Spending, project_spending
+from ..budget import Spending, chat_spending, project_spending
 from ..db import Artifact, Database, ItemEvent, Project, Run, WorkItem
 from ..engine import Engine
 from .schemas import Column, ItemOut, ProjectOut
@@ -162,7 +162,8 @@ async def _project_out(s, project: Project) -> ProjectOut:
         )
         or 0.0
     )
-    return ProjectOut.model_validate(project).model_copy(update={"spent_usd": float(spent)})
+    spent = float(spent) + await chat_spending(s, project.id)
+    return ProjectOut.model_validate(project).model_copy(update={"spent_usd": spent})
 
 
 async def _check_blockers(s, item_id: str | None, project_id: str, blocked_by: list[str]) -> list[str]:
