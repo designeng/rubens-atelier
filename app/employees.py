@@ -14,14 +14,17 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import toolbox
-from .board_api.deps import Db, _project
+from . import stored_secrets, toolbox
+from .board_api.deps import Db, Eng, _project
 from .board_api.schemas import ModelName, Orm
+from .chat import BOT_KEY, LOCK, ChatChannel
+from .chat.telegram import TelegramBotSettings
 from .config import settings
-from .db import Employee
+from .db import Database, Employee
 from .providers import CODEX, route
 
 router = APIRouter()
@@ -79,6 +82,7 @@ PERMISSIONS = Field(
     "`approve` = may propose, a person approves each time; `deny` = may not, as for those left out",
 )
 ConnectorSettings = dict[str, dict[str, Any]]
+CHANNELS_HELP = "Messengers colleagues may talk to the employee through, with an invite. None by default."
 SETTINGS_HELP = (
     "By connector, for those that are `configurable` in GET /employees/options. `mail`: `allowed` and `blocked` "
     "(addresses or domains), `skip_automated`, `daily_limit`, `signature`"
@@ -93,6 +97,7 @@ class EmployeeIn(BaseModel):
     connectors: list[str] = Field(default_factory=list, max_length=20)
     permissions: Permissions = PERMISSIONS
     settings: ConnectorSettings = Field(default_factory=dict, description=SETTINGS_HELP)
+    chat_channels: list[ChatChannel] = Field(default_factory=list, description=CHANNELS_HELP)
     model: ModelName | None = None
 
 
@@ -110,6 +115,7 @@ class EmployeePatch(BaseModel):
     settings: ConnectorSettings = Field(
         default=None, description=f"Replaces those of the connectors named, the others stay. {SETTINGS_HELP}"
     )
+    chat_channels: list[ChatChannel] = Field(default=None, description=f"Replaces all of them. {CHANNELS_HELP}")
     model: ModelName | None = None
     active: bool = Field(default=None)
 
@@ -124,6 +130,7 @@ class EmployeeOut(Orm):
     connectors: list[str]
     permissions: Permissions
     settings: ConnectorSettings
+    chat_channels: list[str]
     model: str | None
     active: bool
     created_at: datetime
@@ -136,9 +143,16 @@ class ConnectorOut(BaseModel):
     configurable: bool = Field(description="Whether employees have `settings` for it")
 
 
+class ChatChannelOut(BaseModel):
+    name: str
+    configured: bool = Field(description="Whether the bot has credentials")
+    running: bool = Field(description="Whether the chat process is up")
+
+
 class OptionsOut(BaseModel):
     roles: list[str]
     connectors: list[ConnectorOut]
+    chat_channels: list[ChatChannelOut]
 
 
 def _refuse(why: str) -> HTTPException:
@@ -159,6 +173,8 @@ def _check(fields: dict, employee: Employee | None = None) -> dict:
     elif employee and "connectors" in fields:  # a connector given back later must not bring old permissions along
         kept = {k: v for k, v in employee.permissions.items() if k.partition(".")[0] in fields["connectors"]}
         fields["permissions"] = kept
+    if "chat_channels" in fields:
+        fields["chat_channels"] = list(dict.fromkeys(fields["chat_channels"]))
     if "settings" in fields:
         given = {name: _settings(name, value) for name, value in fields["settings"].items()}
         fields["settings"] = (employee.settings if employee else {}) | given
@@ -178,11 +194,23 @@ def _settings(connector: str, value: dict[str, Any]) -> dict[str, Any]:
         raise _refuse(f"{connector} settings: {why}") from None
 
 
+async def _telegram(db: Database, redis: Redis) -> ChatChannelOut:
+    # The chat process has its own environment: its bot's address counts as configured too.
+    configured = bool(
+        TelegramBotSettings().token
+        or (await stored_secrets.find(db, stored_secrets.TELEGRAM_TOKEN))[1]
+        or await redis.get(BOT_KEY)
+    )
+    return ChatChannelOut(name="telegram", configured=configured, running=bool(await redis.exists(LOCK)))
+
+
 @router.get("/employees/options")
-async def employee_options() -> OptionsOut:
-    """What an employee can be given: the roles there are prompts for and the loaded connectors."""
+async def employee_options(db: Db, engine: Eng) -> OptionsOut:
+    """What an employee can be given: the roles there are prompts for, the loaded connectors and the
+    messengers it can be talked to through."""
     return OptionsOut(
         roles=roles(),
+        chat_channels=[await _telegram(db, engine.store.r)],
         connectors=[
             ConnectorOut(
                 name=c.name,

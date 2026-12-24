@@ -153,6 +153,8 @@ async function copy(text: string) {
             <dd>{{ c.e.connectors.join(", ") || "none" }}</dd>
             <dt>May propose</dt>
             <dd>{{ c.proposes.join(", ") || "nothing, it only reads" }}</dd>
+            <dt>Chat channels</dt>
+            <dd>{{ c.e.chat_channels.join(", ") || "off" }}</dd>
             <dt>Chats</dt>
             <dd>
               {{ c.chats || "none" }}<template v-if="c.lastChat">, last message {{ dateTime(c.lastChat) }}</template>
@@ -164,7 +166,7 @@ async function copy(text: string) {
           </details>
         </section>
 
-        <div v-if="invite?.id === c.e.id" class="invite">
+        <div v-if="invite?.id === c.e.id && c.e.chat_channels.length" class="invite">
           <div class="row">
             <code>{{ invite.data.url ?? invite.data.command }}</code>
             <button type="button" class="btn sm" @click="copy(invite.data.url ?? invite.data.command)">Copy</button>
@@ -181,8 +183,8 @@ async function copy(text: string) {
           <button
             type="button"
             class="btn sm"
-            :disabled="busy || !c.e.active"
-            title="A one-time link to talk to the employee in Telegram"
+            :disabled="busy || !c.e.active || !c.e.chat_channels.length"
+            :title="c.e.chat_channels.length ? 'A one-time link to talk to the employee in Telegram' : 'Turn on a chat channel in Edit first'"
             @click="createInvite(c.e)"
           >
             <Icon name="message" :size="14" /> Invite

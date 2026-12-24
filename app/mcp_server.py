@@ -195,6 +195,7 @@ async def create_employee(
     model: str | None = None,
     permissions: dict[str, Literal["approve", "deny"]] = {},
     settings: dict[str, dict] = {},
+    chat_channels: list[Literal["telegram"]] = [],
 ) -> dict:
     """Add a virtual employee, an agent that does tasks without a repository. `role` and `connectors`
     are from list_employees' `options`; connectors are its only tools. Give it work with
@@ -202,10 +203,11 @@ async def create_employee(
     `permissions` lets it propose actions with tools that change things (`writes` in the options), e.g.
     {"crm.update_deal": "approve"}: a person approves each one (list_actions). Left out = denied.
     `settings` sets up a connector for this employee (`configurable` in the options), e.g. whom a mailbox
-    may answer: {"mail": {"allowed": ["example.com", "bob@other.org"]}}."""
+    may answer: {"mail": {"allowed": ["example.com", "bob@other.org"]}}.
+    `chat_channels` lets colleagues talk to it in that messenger (invite_to_chat); off by default."""
     body = {"slug": slug, "name": name, "role": role, "instructions": instructions,
             "connectors": connectors, "model": model, "permissions": permissions,
-            "settings": settings}
+            "settings": settings, "chat_channels": chat_channels}
     return await _call("POST", f"/projects/{project}/employees", json=body)
 
 

@@ -389,6 +389,8 @@ export interface MailRules {
   signature: string;
 }
 
+export type ChatChannel = "telegram";
+
 export interface EmployeeIn {
   slug: string;
   name: string;
@@ -398,6 +400,7 @@ export interface EmployeeIn {
   permissions: Permissions;
   // By connector. In a PATCH it replaces those of the connectors named, the others stay.
   settings?: { mail?: MailRules };
+  chat_channels: ChatChannel[]; // messengers colleagues may talk to it through
   model: string | null;
 }
 
@@ -415,6 +418,8 @@ export interface EmployeeOptions {
   roles: string[];
   // `writes`: the tools that change things, as `permissions` name them.
   connectors: { name: string; tools: Record<string, string>; writes: string[]; configurable: boolean }[];
+  // `configured`: the bot has credentials; `running`: the chat process is up.
+  chat_channels: { name: ChatChannel; configured: boolean; running: boolean }[];
 }
 
 export type ActionStatus =

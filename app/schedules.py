@@ -137,11 +137,15 @@ async def _reason_to_skip(
 ) -> str | None:
     if following and following - now < now - due:
         return "missed while the factory was down; the next run is near"
-    if not (await s.get_one(Employee, schedule.employee_id)).active:
+    employee = await s.get_one(Employee, schedule.employee_id)
+    if not employee.active:
         return "the employee is inactive"
     if schedule.conversation_id:
-        if not (await s.get_one(Conversation, schedule.conversation_id)).active:
+        conversation = await s.get_one(Conversation, schedule.conversation_id)
+        if not conversation.active:
             return "the chat is closed"
+        if conversation.channel not in employee.chat_channels:
+            return "chat is turned off for the employee"
         waiting = await s.scalar(
             select(func.count()).select_from(ChatMessage).where(
                 ChatMessage.conversation_id == schedule.conversation_id,
@@ -285,6 +289,7 @@ async def create_schedule(slug: str, body: ScheduleIn, db: Db) -> ScheduleOut:
                 .where(
                     Conversation.id == body.conversation_id, Conversation.employee_id == employee.id,
                     Conversation.active, Contact.external.is_(False),
+                    Conversation.channel.in_(employee.chat_channels),
                 )
             )
             if allowed is None:

@@ -26,7 +26,10 @@ const budget = ref(1);
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 const active = computed(() => props.employees.filter((e) => e.active));
-const chats = computed(() => props.conversations.filter((c) => c.active && c.employee === employee.value));
+const chats = computed(() => {
+  const channels: string[] = props.employees.find((e) => e.slug === employee.value)?.chat_channels ?? [];
+  return props.conversations.filter((c) => c.active && c.employee === employee.value && channels.includes(c.channel));
+});
 const nameOf = (id: string) => props.employees.find((e) => e.id === id)?.name ?? "";
 const chatOf = (id: string) => props.conversations.find((c) => c.id === id)?.contact ?? "a colleague";
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
