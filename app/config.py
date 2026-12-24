@@ -1,8 +1,9 @@
 import base64
+import re
 from pathlib import Path
 
-from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, ValidationError, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -177,4 +178,28 @@ class Settings(BaseSettings):
         return self
 
 
-settings = Settings()
+def _explain(exc: SettingsError | ValidationError) -> str:
+    """Which variables are wrong and how to fix them. Never the values: they may be secrets."""
+    if isinstance(exc, ValidationError):
+        problems = []
+        for error in exc.errors():
+            name = f"HARNESS_{str(error['loc'][0]).upper()}: " if error["loc"] else ""
+            problems.append(f"  {name}{error['msg']}")
+    else:
+        # pydantic-settings names the field only in the message; it raises this for a value that is not JSON.
+        field = re.search(r'field "(\w+)"', str(exc))
+        name = f"HARNESS_{field[1].upper()}" if field else "a variable"
+        problems = [
+            f"  {name}: not valid JSON. In .env wrap a list in single quotes: {name}='[\"a\",\"b\"]'"
+        ]
+    return "\n".join(["invalid settings (check .env and the environment):", *problems])
+
+
+def load_settings() -> Settings:
+    try:
+        return Settings()
+    except (SettingsError, ValidationError) as exc:
+        raise SystemExit(_explain(exc)) from None
+
+
+settings = load_settings()
