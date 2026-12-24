@@ -4,6 +4,7 @@ message stream into harness events."""
 import dataclasses
 import json
 import os
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,17 @@ HIDDEN_ENV = ("GITHUB_TOKEN", "GH_TOKEN", "VIRTUAL_ENV")
 # Claude Code needs these itself, so they can't be blanked: its sandbox withholds them from Bash.
 MODEL_CREDENTIALS = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+)  # fmt: skip
+
+# On Linux the sandbox keeps the agent from creating these by mounting /dev/null over each one that
+# doesn't exist. Git in the sandbox sees them as untracked devices, and `git add -A` fails on them.
+SANDBOX_PLACEHOLDERS = (
+    ".bash_profile", ".bashrc", ".gitconfig", ".gitmodules", ".idea", ".mcp.json", ".profile",
+    ".ripgreprc", ".vscode", ".zprofile", ".zshrc",
+    *(f".claude/{name}" for name in (
+        "agents", "commands", "hooks", "launch.json", "loop.md", "output-styles", "routines",
+        "scheduled_tasks.json", "settings.json", "settings.local.json", "skills", "workflows",
+    )),
 )  # fmt: skip
 
 # How to work in the harness's sandbox, in every agent's system prompt (so a resumed session keeps
@@ -151,6 +163,21 @@ def agent_env() -> dict[str, str]:
     return env
 
 
+def git_exclude_env(cwd: Path) -> dict[str, str]:
+    """Makes the agent's git ignore the sandbox's placeholders. The list is outside the workspace,
+    where the sandbox lets nobody write, and the harness's own git never sees it. A name the
+    workspace really has gets no placeholder, so it isn't listed."""
+    path = (settings.workspaces_root / ".cache" / "git-exclude" / cwd.name).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"/{name}\n" for name in SANDBOX_PLACEHOLDERS if not (cwd / name).exists()))
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)  # keep what the worker's environment sets
+    return {
+        "GIT_CONFIG_COUNT": str(n + 1),
+        f"GIT_CONFIG_KEY_{n}": "core.excludesFile",
+        f"GIT_CONFIG_VALUE_{n}": str(path),
+    }
+
+
 def secret_paths() -> list[Path]:
     """The harness's secret files. Workspaces may sit inside the harness checkout, and a sandbox
     only confines writes, so unless these are denied `cat ../../../.env` would work."""
@@ -191,6 +218,8 @@ def build_options(
 ) -> ClaudeAgentOptions:
     lean = spec.lean_context if spec.lean_context is not None else settings.lean_context
     allowed = effective_tools(spec.allowed_tools if spec.allowed_tools is not None else settings.default_allowed_tools)
+    # Only bubblewrap leaves placeholders; elsewhere the user's own global excludes stay in force.
+    git_env = git_exclude_env(cwd) if settings.sandbox and sys.platform == "linux" else {}
     system_prompt: str | dict[str, Any]
     extra = f"\n\n{spec.system_prompt}" if spec.system_prompt else ""
     if lean:
@@ -200,7 +229,7 @@ def build_options(
     return ClaudeAgentOptions(
         cwd=str(cwd),
         resume=resume,
-        env=agent_env() | (env or {}),
+        env=agent_env() | git_env | (env or {}),
         add_dirs=[uv_cache_dir()],
         system_prompt=system_prompt,
         # Only the allowed tools' definitions reach the context: the others (Task, WebFetch, Cron,
