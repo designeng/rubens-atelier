@@ -33,17 +33,21 @@ export function runUsage(r: RunOut): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
+// Workflow state names are the API's; the ones that say nothing to a person are shown in words.
+const STATE_LABELS: Record<string, string> = { awaiting_merge: "PR ready to merge", clarify: "Has questions", reflect: "Wrapping up" };
+export const stateLabel = (state: string): string => (Object.hasOwn(STATE_LABELS, state) ? STATE_LABELS[state] : state);
+
 // p: the item's `progress` from the API (only set while the item is in the working column);
 // paused: the scheduler's queue is paused, so a queued step waits for the operator, not a slot.
 export function progressSummary(p: Progress, now = Date.now(), paused = false): string {
-  if (p.kind === "check") return `waiting for ${p.step}`;
-  if (p.kind === "action") return `running ${p.step}`;
+  if (p.kind === "check") return `waiting for ${stateLabel(p.step)}`;
+  if (p.kind === "action") return stateLabel(p.step) === p.step ? `running ${p.step}` : stateLabel(p.step);
   if (!p.task_id) {
-    if (p.dispatched) return `${p.step} · slot taken, waiting for a worker`;
+    if (p.dispatched) return `${p.step} · waiting to start`;
     if (!p.queued) return `${p.step} · starting`;
     return paused ? `${p.step} · queued, the queue is paused` : `${p.step} · waiting for a free agent slot`;
   }
-  if (p.status === "queued") return `${p.step} · waiting for a worker`;
+  if (p.status === "queued") return `${p.step} · waiting to start`;
   const todos = p.todos ? `todos ${p.todos.filter((t) => t.status === "completed").length}/${p.todos.length}` : null;
   const context = p.context_tokens != null ? `context ${formatTokens(p.context_tokens)}` : null;
   return [p.step, p.turn != null ? `turn ${p.turn}/${p.max_turns}` : null, context, todos, elapsed(p.started_at, now)]
@@ -155,7 +159,7 @@ export function rerunReasons(runs: RunOut[], events: EventOut[]): Map<string, st
     if (seen.has(r.state)) {
       const started = Date.parse(r.created_at);
       const entered = events.filter((e) => e.to_state === r.state && Date.parse(e.at) <= started).at(-1);
-      if (entered?.from_state) reasons.set(r.id, [entered.from_state, entered.verdict].filter(Boolean).join(": "));
+      if (entered?.from_state) reasons.set(r.id, [stateLabel(entered.from_state), entered.verdict].filter(Boolean).join(": "));
     }
     seen.add(r.state);
   }

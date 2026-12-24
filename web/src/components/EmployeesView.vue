@@ -15,7 +15,7 @@ const TABS: { key: EmployeesView; label: string }[] = [
   { key: "schedules", label: "Schedules" },
 ];
 
-const emit = defineEmits<{ "new-item": [employee: string] }>();
+const emit = defineEmits<{ "new-item": [employee: string]; telegram: [] }>();
 const b = useBoardStore();
 const conversations = ref<ConversationOut[]>([]);
 const options = ref<EmployeeOptions>({ roles: [], connectors: [], chat_channels: [] });
@@ -27,9 +27,12 @@ async function loadChats() {
   conversations.value = await b.api.listConversations(b.slug.value);
 }
 
-onMounted(() => b.api.employeeOptions().then((o) => (options.value = o)).catch(fail));
-// The board polls while the page is visible; the chats follow it.
-watch(b.board, () => loadChats().catch(fail), { immediate: true });
+const loadOptions = () => b.api.employeeOptions().then((o) => (options.value = o));
+onMounted(() => loadOptions().catch(fail));
+// The board polls while the page is visible; the chats follow it, and so does a bot set up meanwhile.
+watch(b.board, () => loadChats().then(loadOptions).catch(fail), { immediate: true });
+// The server answers again: what failed while it didn't is history.
+watch(b.offline, (offline) => !offline && (err.value = ""));
 // Another tab, another matter: its error doesn't belong here.
 watch(b.view, () => (err.value = ""));
 
@@ -71,6 +74,7 @@ function onTabKey(e: KeyboardEvent) {
           :conversations="conversations"
           @error="err = $event"
           @new-item="emit('new-item', $event)"
+          @telegram="emit('telegram')"
         />
         <ActionsTab v-else-if="b.view.value === 'actions'" :names="names" @error="err = $event" />
         <ChatsTab v-else-if="b.view.value === 'chats'" :conversations="conversations" :names="names" :reload="loadChats" @error="err = $event" />

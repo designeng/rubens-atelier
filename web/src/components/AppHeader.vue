@@ -42,9 +42,9 @@ const capacityTone = computed(() => {
 const capacityWhy = computed(() => {
   const s = sc.value;
   if (!s) return "";
-  if (noWorker.value) return "No Celery worker is running: agent steps get a slot but never start. Start one with `celery -A app.celery_app worker`.";
+  if (noWorker.value) return "No worker is running: agent steps wait and never start. Start one with `celery -A app.celery_app worker`.";
   if (b.isPaused()) return "The queue is paused: no new agent step starts.";
-  return s.reason === "ok" ? "Dispatching normally." : s.reason;
+  return s.reason === "ok" ? "Agent steps start as usual." : s.reason;
 });
 
 function onLimit(key: "max_agents" | "max_agents_per_project", e: Event) {
@@ -234,7 +234,7 @@ async function importIssues() {
               Keep the limit near a subscription cap
               <span class="hint"
                 >Otherwise it drops to one agent while a window is close to full. A window Claude reports as rejected still
-                stops dispatch.</span
+                holds new steps back.</span
               >
             </span>
           </label>
@@ -248,7 +248,7 @@ async function importIssues() {
         class="icon-btn ghost pause"
         :class="{ paused: b.isPaused() }"
         :aria-label="b.isPaused() ? 'Resume queue' : 'Pause queue'"
-        :title="b.isPaused() ? 'Resume queue: let queued agent steps start' : 'Pause queue: stop dispatching new agent steps; running ones finish'"
+        :title="b.isPaused() ? 'Resume queue: let queued agent steps start' : 'Pause queue: stop starting new agent steps; running ones finish'"
         @click="b.togglePause()"
       >
         <Icon :name="b.isPaused() ? 'play' : 'pause'" />

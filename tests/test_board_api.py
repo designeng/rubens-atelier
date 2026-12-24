@@ -75,6 +75,7 @@ def test_projects_items_board_and_inbox(client):
     assert client.patch(f"/items/{backlog['id']}", json={"title": None}).status_code == 422
     models = client.get("/models").json()
     assert models["default"] == settings.default_model and "claude-sonnet-5-5" in models["models"]
+    assert models["terminal"] is False  # the board offers no command line then
     r = client.patch(f"/items/{backlog['id']}", json={"priority": 7, "model": "claude-sonnet-5-5"})
     assert (r.json()["priority"], r.json()["model"]) == (7, "claude-sonnet-5-5")
     assert client.patch(f"/items/{backlog['id']}", json={"priority": 101}).status_code == 422

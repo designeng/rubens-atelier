@@ -133,11 +133,11 @@ defineExpose({ open });
         </datalist>
       </Field>
       </template>
-      <Field label="Slug" for="pSlug" hint="Lowercase letters, digits and dashes." :error="fields.slug">
+      <Field label="Short name" for="pSlug" hint="Used in links. Lowercase letters, digits and dashes." :error="fields.slug">
         <input id="pSlug" v-model="slug" pattern="[a-z0-9-]+" autocomplete="off" :aria-invalid="!!fields.slug" aria-describedby="pSlug-hint" />
       </Field>
       <template v-if="!noRepo">
-      <Field label="Verify command" for="pVerify" hint="Optional, e.g. make test. The harness runs it before review." :error="fields.verify_command">
+      <Field label="Test command" for="pVerify" hint="Optional, e.g. make test. It runs before review." :error="fields.verify_command">
         <input id="pVerify" v-model="verify" class="mono" aria-describedby="pVerify-hint" />
       </Field>
       </template>

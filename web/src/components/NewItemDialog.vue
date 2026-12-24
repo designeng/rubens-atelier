@@ -149,7 +149,7 @@ defineExpose({ open });
           <input id="iBudget" v-model="budget" type="number" min="0.01" step="any" placeholder="No limit" aria-describedby="iBudget-hint" />
         </Field>
       </div>
-      <Field label="Model" for="iModel" hint="Empty: the harness default. Can be changed later.">
+      <Field label="Model" for="iModel" hint="Empty: the default. Can be changed later.">
         <select id="iModel" v-model="model" aria-describedby="iModel-hint">
           <option value="">Default<template v-if="b.models.value"> ({{ b.models.value.default }})</template></option>
           <option v-for="m in b.models.value?.models ?? []" :key="m" :value="m">{{ m }}</option>

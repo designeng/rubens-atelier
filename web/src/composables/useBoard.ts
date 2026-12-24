@@ -93,16 +93,22 @@ export function useBoard() {
   // The first project list has arrived (or failed): before that the board shows placeholders, not "no project".
   const loaded = ref(false);
 
+  const offline = ref(false);
+  const seenAt = ref<Date | null>(null); // the last answer from the server
   const api = createClient(
     () => token.value,
     (...a) => fetch(...a),
     () => {
       error.value = "";
       unauthorized.value = false;
+      offline.value = false;
+      seenAt.value = new Date();
     },
   );
   // Board actions report failures as an error toast; a 401 switches to the sign-in prompt instead.
   const fail = (e: unknown) => {
+    // A lost connection is a banner that goes away by itself, not a notice to dismiss.
+    if (e instanceof ApiError && e.status === 0) return void (offline.value = true);
     error.value = e instanceof Error ? e.message : String(e);
     if (e instanceof ApiError && e.status === 401) unauthorized.value = true;
     else toasts.push(error.value, "error");
@@ -413,6 +419,8 @@ export function useBoard() {
     github,
     models,
     error,
+    offline,
+    seenAt,
     unauthorized,
     loaded,
     itemTab,

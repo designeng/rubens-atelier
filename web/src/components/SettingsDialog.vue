@@ -68,7 +68,7 @@ defineExpose({ open });
       <Field label="Base branch" for="sBase" hint="Empty: the repository's default branch. Applies to new stories only." :error="fields.base_branch">
         <input id="sBase" v-model="base" class="mono" aria-describedby="sBase-hint" />
       </Field>
-      <Field label="Verify command" for="sVerify" hint="Empty: no harness checks." :error="fields.verify_command">
+      <Field label="Test command" for="sVerify" hint="Empty: nothing is run before review." :error="fields.verify_command">
         <input id="sVerify" v-model="verify" class="mono" aria-describedby="sVerify-hint" />
       </Field>
       <Field

@@ -232,6 +232,7 @@ export interface Models {
   default: string;
   models: string[];
   lean_context: boolean; // the harness default for stories that don't set it
+  terminal?: boolean; // whether commands can be run in a story's workspace
 }
 
 export interface GitSnapshot {

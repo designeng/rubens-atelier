@@ -4,7 +4,7 @@ import type { ActionOut, ArtifactOut, RequestOut } from "../api/types";
 import { boardHash, itemHash, useBoardStore, type ItemTab } from "../composables/useBoard";
 import { draftKey, drafts } from "../drafts";
 import { unsettledActions } from "../employees";
-import { blockerRef, blockerTitles, canCancel, canDelete, rerunReasons } from "../format";
+import { blockerRef, blockerTitles, canCancel, canDelete, rerunReasons, stateLabel } from "../format";
 import { urgencyLabel } from "../urgency";
 import ItemArtifacts from "./item/ItemArtifacts.vue";
 import ItemDecision from "./item/ItemDecision.vue";
@@ -173,7 +173,12 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <header class="d-head">
       <div class="d-bar">
         <span v-if="status" class="chip" :class="status.tone">{{ status.label }}</span>
-        <span v-if="it.state && it.column !== 'backlog'" class="mono subtle">{{ it.state }}</span>
+        <span
+          v-if="it.state && it.column !== 'backlog' && status && stateLabel(it.state).toLowerCase() !== status.label.toLowerCase()"
+          class="subtle"
+          :class="{ mono: stateLabel(it.state) === it.state }"
+          >{{ stateLabel(it.state) }}</span
+        >
         <span class="spacer"></span>
         <button
           v-if="it.state === null"
@@ -266,7 +271,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <div class="d-body">
       <section v-if="sessionTask" class="section session-section">
         <div class="section-title">
-          <Icon name="terminal" :size="14" /> Session<template v-if="sessionRun"> · {{ sessionRun.state }} · {{ sessionRun.role }}</template>
+          <Icon name="terminal" :size="14" /> Session<template v-if="sessionRun"> · {{ stateLabel(sessionRun.state) }} · {{ sessionRun.role }}</template>
           <span class="spacer"></span>
           <button type="button" class="btn ghost sm" @click="sessionTask = null"><Icon name="x" :size="14" /> Close session</button>
         </div>

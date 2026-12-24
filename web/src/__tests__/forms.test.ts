@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fieldErrors } from "../api/client";
-import { repoFromInput } from "../format";
+import { repoFromInput, stateLabel } from "../format";
 
 describe("fieldErrors", () => {
   it("says what to correct instead of the server's pattern", () => {
@@ -23,5 +23,17 @@ describe("repoFromInput", () => {
   it("leaves anything else as typed", () => {
     expect(repoFromInput(" acme/shop ")).toBe("acme/shop");
     expect(repoFromInput("https://gitlab.com/acme/shop")).toBe("https://gitlab.com/acme/shop");
+  });
+});
+
+describe("stateLabel", () => {
+  it("puts the obscure state names in words and leaves the rest", () => {
+    expect(["awaiting_merge", "clarify", "reflect", "implement", "constructor"].map(stateLabel)).toEqual([
+      "PR ready to merge",
+      "Has questions",
+      "Wrapping up",
+      "implement",
+      "constructor",
+    ]);
   });
 });

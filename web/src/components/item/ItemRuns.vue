@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RunOut } from "../../api/types";
-import { formatUsd, runUsage } from "../../format";
+import { formatUsd, runUsage, stateLabel } from "../../format";
 import Icon from "../ui/Icon.vue";
 
 // Each agent step of the story, with a way into its session.
@@ -15,7 +15,7 @@ const emit = defineEmits<{ "toggle-session": [taskId: string] }>();
     <ol v-if="runs.length" class="runs">
       <li v-for="r in runs" :key="r.id" class="run" :class="{ current: sessionTask === r.task_id }">
         <div class="run-main">
-          <span class="run-state">{{ r.state }}</span>
+          <span class="run-state">{{ stateLabel(r.state) }}</span>
           <span class="chip" :class="r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'bad' : r.status === 'running' ? 'accent' : ''">{{
             r.status
           }}</span>

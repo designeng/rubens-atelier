@@ -99,7 +99,7 @@ defineExpose({ open });
         <Field label="Name" for="eName" hint="How it introduces itself.">
           <input id="eName" v-model="name" maxlength="100" required aria-describedby="eName-hint" @input="onName" />
         </Field>
-        <Field label="Slug" for="eSlug" hint="Lowercase latin letters, digits and dashes. Can't be changed later.">
+        <Field label="Short name" for="eSlug" hint="Used in links. Lowercase latin letters, digits and dashes. Can't be changed later.">
           <input id="eSlug" v-model="slug" required pattern="[a-z0-9][a-z0-9\-]*" maxlength="64" :disabled="!!editing" aria-describedby="eSlug-hint" />
         </Field>
       </div>
@@ -130,7 +130,7 @@ defineExpose({ open });
         <p v-if="!options.connectors.length" class="subtle">None are loaded on the server (HARNESS_CONNECTORS).</p>
       </fieldset>
       <fieldset v-if="writes.length">
-        <legend>May propose</legend>
+        <legend>Can ask to do (you approve)</legend>
         <p class="hint">These change something outside. A person approves every single use.</p>
         <label v-for="t in writes" :key="t" class="check">
           <input v-model="allowed" type="checkbox" :value="t" />

@@ -61,7 +61,7 @@ const FIELD_NAMES: Record<string, string> = {
   slug: "Short name",
   repo: "Repository",
   base_branch: "Base branch",
-  verify_command: "Verify command",
+  verify_command: "Test command",
   title: "Title",
   body: "Description",
   name: "Name",
@@ -163,11 +163,17 @@ export function createClient(
   onOk: () => void = () => {},
 ) {
   async function api<T>(path: string, method = "GET", body?: unknown, onHeaders?: (h: Headers) => void): Promise<T> {
-    const res = await fetchImpl(path, {
-      method,
-      headers: { "content-type": "application/json", authorization: `Bearer ${getToken()}` },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let res: Response;
+    try {
+      res = await fetchImpl(path, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${getToken()}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      throw new ApiError("Can't reach the server.", 0); // status 0: no answer at all
+    }
     if (!res.ok) throw await apiError(res);
     const data = (res.status === 204 ? undefined : await res.json()) as T;
     onHeaders?.(res.headers);
@@ -267,6 +273,8 @@ export function createClient(
     closeConversation: (id: string) => api<void>(`/conversations/${seg(id)}/close`, "POST"),
     listSchedules: (slug: string) => api<ScheduleOut[]>(`/projects/${seg(slug)}/schedules`),
     createSchedule: (slug: string, s: ScheduleIn) => api<ScheduleOut>(`/projects/${seg(slug)}/schedules`, "POST", s),
+    updateSchedule: (id: string, patch: Partial<ScheduleIn> & { active?: boolean }) =>
+      api<ScheduleOut>(`/schedules/${seg(id)}`, "PATCH", patch),
     setScheduleActive: (id: string, active: boolean) => api<ScheduleOut>(`/schedules/${seg(id)}`, "PATCH", { active }),
     deleteSchedule: (id: string) => api<void>(`/schedules/${seg(id)}`, "DELETE"),
     getItem: (id: string) => api<ItemDetail>(`/items/${seg(id)}`),

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { ItemOut } from "../../api/types";
+import { stateLabel } from "../../format";
 
 // Picks the stories that must succeed first: a search over the titles, a tick for each.
 const props = defineProps<{ choices: ItemOut[] }>();
@@ -32,7 +33,7 @@ const found = computed(() => {
     <li v-for="x in found.list" :key="x.id">
       <label class="check">
         <input v-model="picked" type="checkbox" :value="x.id" />
-        <span>{{ x.title }} <span class="subtle">· {{ x.state || "backlog" }}</span></span>
+        <span>{{ x.title }} <span class="subtle">· {{ x.state ? stateLabel(x.state) : "backlog" }}</span></span>
       </label>
     </li>
     <li v-if="!found.list.length" class="subtle">Nothing matches.</li>

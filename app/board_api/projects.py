@@ -136,7 +136,12 @@ async def installation_repositories(installation_id: int) -> list[dict]:
 async def list_models() -> dict:
     """Models the board offers for a story, and the one used when a story and its step set none;
     also whether agents run with lean context when the story doesn't say."""
-    return {"default": settings.default_model, "models": settings.models, "lean_context": settings.lean_context}
+    return {
+        "default": settings.default_model,
+        "models": settings.models,
+        "lean_context": settings.lean_context,
+        "terminal": settings.terminal_enabled,
+    }
 
 
 @router.get("/projects")

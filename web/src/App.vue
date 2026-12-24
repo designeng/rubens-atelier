@@ -67,6 +67,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     @new-item="itemDialog?.open()"
     @token="tokenDialog?.open()"
   />
+  <div v-if="b.offline.value" class="banner bad" role="status">
+    <strong>Connection lost.</strong>
+    <span v-if="b.seenAt.value">Showing data from {{ b.seenAt.value.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }}.</span>
+  </div>
   <div v-if="b.noWorker() && !b.unauthorized.value" class="banner bad" role="status">
     <strong>No worker is running, so nothing will start.</strong>
     <span>Started stories wait until one is up. On the server: <code>make worker</code>, or <code>docker compose up -d worker</code>.</span>
@@ -76,7 +80,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <span>Running agents finish; no new agent step starts.</span>
     <button type="button" class="btn sm" @click="b.togglePause()">Resume queue</button>
   </div>
-  <EmployeesView v-if="b.view.value !== 'tasks' && b.slug.value && !b.unauthorized.value" :key="b.slug.value" @new-item="itemDialog?.open('', $event)" />
+  <EmployeesView v-if="b.view.value !== 'tasks' && b.slug.value && !b.unauthorized.value" :key="b.slug.value" @new-item="itemDialog?.open('', $event)" @telegram="telegramDialog?.open()" />
   <BoardColumns v-else ref="boardColumns" @new-project="projectDialog?.open()" @new-item="itemDialog?.open()" @token="tokenDialog?.open()" />
   <ItemDetail />
   <SettingsDialog ref="settingsDialog" />
