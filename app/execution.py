@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import gitops, issue_flow
+from . import gitops, issue_flow, verify
 from .config import settings
 from .github import GitHub
 from .models import FailureReason, TaskCreate, TaskStatus
@@ -94,13 +94,17 @@ async def run_with_verify(
 ) -> AgentOutcome:
     """Run the agent, then the verify command; on failure resume the same session
     with the output until it passes or attempts run out."""
+    command = spec.verify_command or (settings.issue_verify_command if spec.issue else None)
+    if command and (reason := await verify.unavailable(ws.cwd)):
+        failed = FailureReason.verify_failed
+        return AgentOutcome(ws.resume, None, True, reason, cost_usd=0.0, num_turns=0, failure=failed)
+
     outcome = await run_agent(spec, ws.prompt, ws.cwd, ws.resume, runner, emit, store)
     cost, turns, usage = outcome.cost_usd or 0.0, outcome.num_turns or 0, outcome.usage
 
-    command = spec.verify_command or (settings.issue_verify_command if spec.issue else None)
     attempts = spec.verify_attempts if spec.verify_attempts is not None else settings.default_verify_attempts
     while command and not outcome.is_error:
-        code, output = await gitops.run_shell(command, ws.cwd, settings.verify_timeout_seconds)
+        code, output = await verify.run(command, ws.cwd, settings.verify_timeout_seconds)
         tail = output[-VERIFY_OUTPUT_TAIL:]
         await emit("verify", {"command": command, "exit_code": code, "output": tail})
         if code == 0:

@@ -11,6 +11,18 @@ class GitError(RuntimeError):
     pass
 
 
+# The agent writes to its workspace's `.git`, and the harness runs git there outside any sandbox,
+# with the token: nothing from that directory may be executed. These override the repo's config.
+SAFE_CONFIG = {"core.hooksPath": os.devnull, "core.fsmonitor": "false"}
+
+
+def _env() -> dict[str, str]:
+    env = os.environ | {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": str(len(SAFE_CONFIG))}
+    for i, (key, value) in enumerate(SAFE_CONFIG.items()):
+        env |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+    return env
+
+
 async def run(
     *args: str, cwd: Path | None = None, check: bool = True, timeout: float = 600
 ) -> tuple[int, str]:
@@ -19,7 +31,7 @@ async def run(
         cwd=cwd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
-        env=os.environ | {"GIT_TERMINAL_PROMPT": "0"},
+        env=_env(),
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
@@ -30,19 +42,6 @@ async def run(
     if check and proc.returncode != 0:
         raise GitError(f"{' '.join(args[:3])} failed ({proc.returncode}): {text[-2000:]}")
     return proc.returncode or 0, text
-
-
-async def run_shell(cmd: str, cwd: Path, timeout: float) -> tuple[int, str]:
-    """Run a user-provided verify command. Inherits the worker env minus secrets."""
-    proc = await asyncio.create_subprocess_shell(
-        cmd, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-    )
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-    except TimeoutError:
-        proc.kill()
-        return 124, f"verify command timed out after {timeout}s"
-    return proc.returncode or 0, out.decode(errors="replace")
 
 
 def _auth_args(token: str | None) -> list[str]:
