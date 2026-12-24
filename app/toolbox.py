@@ -53,7 +53,9 @@ def actions_of(employee: Employee) -> list[str]:
 
 
 def reference(project: str, employee: Employee, origin: ActionOrigin) -> EmployeeRef:
-    ref = EmployeeRef(project=project, slug=employee.slug, connectors=employee.connectors)
+    ref = EmployeeRef(
+        project=project, slug=employee.slug, connectors=employee.connectors, settings=employee.settings
+    )
     if actions := actions_of(employee):
         ref.actions, ref.origin = actions, origin
     return ref
@@ -63,9 +65,9 @@ def servers(employee: EmployeeRef) -> tuple[dict[str, McpSdkServerConfig], list[
     """The employee's MCP servers and the names under which its agent may call their tools."""
     if gone := missing(employee.connectors):
         raise RuntimeError(f"connectors not loaded on this worker (HARNESS_CONNECTORS): {', '.join(gone)}")
-    scope = Scope(project=employee.project, employee=employee.slug)
     offered: dict[str, list[SdkMcpTool]] = {}
     for name in dict.fromkeys(employee.connectors):
+        scope = Scope(employee.project, employee.slug, settings=employee.settings.get(name, {}))
         for tool in plugins[name].tools:
             if tool.effect == "read":
                 offered.setdefault(name, []).append(_wrap(name, tool, scope))
@@ -94,6 +96,8 @@ def _wrap(connector: str, tool: Tool, scope: Scope) -> SdkMcpTool:
 
 def _proposal(connector: str, tool: Tool, scope: Scope, origin: ActionOrigin) -> SdkMcpTool:
     async def call(db: Database, args: dict[str, Any]) -> str:
+        if tool.prepare:
+            args = tool.prepare(scope, copy.deepcopy(args))
         if tool.check:
             await tool.check(scope, copy.deepcopy(args))
         action, new = await approvals.propose(
@@ -142,6 +146,10 @@ def _journalled(name: str, call: Any) -> Any:
     return handler
 
 
+def _scope(project: str, employee: Employee, connector: str, action: str = "") -> Scope:
+    return Scope(project, employee.slug, action, employee.settings.get(connector, {}))
+
+
 async def execute(db: Database, action_id: str) -> bool:
     """Carry out an approved action. Safe to call any number of times, from any process: only one
     call gets to run the tool. False if it wasn't this one."""
@@ -151,11 +159,17 @@ async def execute(db: Database, action_id: str) -> bool:
         return False
     name = approvals.name_of(action)
     tool = writing_tools([action.connector]).get(name)
-    claimed = await approvals.begin(db, action_id, None if tool else f"{name} is not loaded (HARNESS_CONNECTORS)")
+    limit = tool.daily_limit if tool else None
+    claimed = await approvals.begin(
+        db,
+        action_id,
+        None if tool else f"{name} is not loaded (HARNESS_CONNECTORS)",
+        lambda project, employee: limit(_scope(project, employee, action.connector)) if limit else None,
+    )
     if claimed is None or tool is None:
         return False
     action, project, employee = claimed
-    scope = Scope(project=project, employee=employee, action=action.id)
+    scope = _scope(project, employee, action.connector, action.id)
     source: approvals.Source = "response"
     result: str | Effect
     try:
@@ -204,7 +218,7 @@ async def recheck(db: Database) -> list[str]:
             project = await s.get_one(Project, action.project_id)
             employee = await s.get_one(Employee, action.employee_id)
         tool = writing_tools([action.connector]).get(approvals.name_of(action))
-        scope = Scope(project=project.slug, employee=employee.slug, action=action.id)
+        scope = _scope(project.slug, employee, action.connector, action.id)
         if tool and (proof := await _proof(tool, scope, action)):
             await approvals.finish(db, action_id, approvals.DONE, proof, "lookup")
             found.append(action_id)

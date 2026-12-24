@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { EmployeeOptions, EmployeeOut, InviteOut } from "../../api/types";
+import type { EmployeeOptions, EmployeeOut, InviteOut, MailRules } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
 import { dateTime, slugOf } from "../../employees";
 import { toasts } from "../../toasts";
 import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
+import MailRulesFields from "./MailRulesFields.vue";
 
 const props = defineProps<{ employees: EmployeeOut[]; options: EmployeeOptions; reload: () => Promise<void> }>();
 const emit = defineEmits<{ error: [text: string] }>();
@@ -23,6 +24,10 @@ const instructions = ref("");
 const connectors = ref<string[]>([]);
 const allowed = ref<string[]>([]); // writing tools it may propose
 const model = ref("");
+const noRules = (): MailRules => ({ allowed: [], blocked: [], skip_automated: true, daily_limit: null, signature: "" });
+const mail = ref<MailRules>(noRules());
+
+const hasMail = computed(() => connectors.value.includes("mail") && props.options.connectors.some((c) => c.name === "mail" && c.configurable));
 
 const writes = computed(() => props.options.connectors.filter((c) => connectors.value.includes(c.name)).flatMap((c) => c.writes));
 const toolHint = (tool: string) => {
@@ -40,6 +45,7 @@ function edit(e: EmployeeOut | null) {
   connectors.value = [...(e?.connectors ?? [])];
   allowed.value = Object.entries(e?.permissions ?? {}).filter(([, v]) => v === "approve").map(([k]) => k);
   model.value = e?.model ?? "";
+  mail.value = { ...noRules(), ...e?.settings?.mail };
   formOpen.value = true;
 }
 
@@ -68,6 +74,8 @@ const save = () =>
       connectors: connectors.value,
       permissions: Object.fromEntries(writes.value.map((t) => [t, allowed.value.includes(t) ? "approve" : "deny"] as const)),
       model: model.value || null,
+      // Left out when there is no mailbox to set up: rules saved earlier stay.
+      ...(hasMail.value && { settings: { mail: mail.value } }),
     };
     if (editing.value) await b.api.updateEmployee(editing.value.id, fields);
     else await b.api.createEmployee(b.slug.value, { slug: slug.value.trim(), ...fields });
@@ -178,6 +186,7 @@ async function copy(text: string) {
         <span>{{ t }} <span class="hint">{{ toolHint(t) }}</span></span>
       </label>
     </fieldset>
+    <MailRulesFields v-if="hasMail" :key="editing?.id ?? ''" :rules="mail" />
     <div class="row">
       <span class="spacer"></span>
       <button type="button" class="btn" @click="formOpen = false">Cancel</button>

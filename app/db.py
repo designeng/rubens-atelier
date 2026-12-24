@@ -94,6 +94,8 @@ class Employee(Base):
     # One that isn't listed is denied.
     permissions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
     model: Mapped[str | None] = mapped_column(String(100))  # None = the workflow state's or the default
+    # How its connectors are set up for this employee, by connector name (see app/connectors/).
+    settings: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
     active: Mapped[bool] = mapped_column(default=True)  # False: its tasks can't be started
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 

@@ -5,6 +5,11 @@ It speaks IMAP and SMTP over TLS, by default to Gmail with an app password. Empl
 came from: the recipient is among the arguments a person approves, and is checked against the letter
 both before it is proposed and before it is sent. Reading leaves letters unread.
 
+Each employee has rules of its own (MailRules): whose letters it sees and answers, whether programs get
+answers, how many replies a day it may send and how they are signed. A letter from a sender the rules
+keep out doesn't exist for that employee. The rules go by what the letter says about its sender, which
+anybody can forge: they narrow what reaches the agent, they don't authenticate it.
+
 A reply carries the action's id in its Message-ID, so that after a broken connection `verify` can
 look for it among the sent letters.
 """
@@ -26,7 +31,7 @@ from email.utils import formatdate
 from html.parser import HTMLParser
 from typing import Any
 
-from pydantic import Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import Connector, Effect, Scope, Tool, ToolError
@@ -34,9 +39,13 @@ from . import Connector, Effect, Scope, Tool, ToolError
 SOCKET_TIMEOUT = 8  # seconds; a call takes a few round trips and has 30 seconds in all
 MARK_SECONDS = 4
 MAX_HITS = 20
+MAX_SCAN = 500  # letters looked through for those an employee's rules let it see
 PAGE = 12_000  # characters of a letter per call
 MAX_BYTES = 5_000_000  # the rest of a larger letter (its attachments, usually) isn't fetched
-HEADERS = "FROM REPLY-TO TO SUBJECT DATE MESSAGE-ID REFERENCES"
+HEADERS = (
+    "FROM REPLY-TO TO SUBJECT DATE MESSAGE-ID REFERENCES AUTO-SUBMITTED PRECEDENCE LIST-ID LIST-UNSUBSCRIBE RETURN-PATH"
+)
+_SENDER = re.compile(r"(?:[^@\s<>,;]+@)?[\w-]+(?:\.[\w-]+)+")  # an address or a domain
 
 
 class MailSettings(BaseSettings):
@@ -56,9 +65,49 @@ class MailSettings(BaseSettings):
     smtp_port: int = 465
 
 
+class MailRules(BaseModel):
+    """What one employee may do with the mailbox."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Addresses ("bob@example.com") and domains ("example.com", without its subdomains).
+    allowed: list[str] = Field(default_factory=list, max_length=200)  # empty: anybody not blocked
+    blocked: list[str] = Field(default_factory=list, max_length=200)  # wins over `allowed`
+    skip_automated: bool = True  # no replies to mailing lists, auto-responders, bounces, no-reply addresses
+    daily_limit: int | None = Field(default=None, ge=1, le=1000)  # replies in 24 hours
+    signature: str = Field(default="", max_length=1000)  # ends every reply
+
+    @field_validator("allowed", "blocked")
+    @classmethod
+    def _senders(cls, entries: list[str]) -> list[str]:
+        cleaned = [e.strip().lower().removeprefix("@") for e in entries]
+        if odd := [e for e in cleaned if e and not _SENDER.fullmatch(e)]:
+            raise ValueError(f"neither an address nor a domain: {', '.join(odd[:5])[:200]}")
+        return list(dict.fromkeys(filter(None, cleaned)))
+
+    @field_validator("signature")
+    @classmethod
+    def _lines(cls, text: str) -> str:
+        return text.replace("\r\n", "\n").strip()
+
+    def permits(self, address: str) -> bool:
+        address = address.lower()
+        names = {address, address.rpartition("@")[2]}
+        if names & set(self.blocked):
+            return False
+        return not self.allowed or bool(names & set(self.allowed))
+
+    def sees(self, letter: EmailMessage) -> bool:
+        if not (self.allowed or self.blocked):
+            return True
+        senders = [a for header in letter.get_all("From", []) for a in header.addresses]
+        return bool(senders) and all(a.username and a.domain and self.permits(a.addr_spec) for a in senders)
+
+
 class Mail(Connector):
     name = "mail"
     secret_env = ("HARNESS_MAIL_PASSWORD",)
+    settings_model = MailRules
 
     def __init__(self, config: MailSettings):
         self.config = config
@@ -101,7 +150,8 @@ class Mail(Connector):
                 name="reply",
                 description=(
                     "Answer a letter you have read. Goes to its sender alone, as plain text, exactly as you write it: "
-                    "include the greeting and the signature."
+                    "include the greeting and the signature. A standing signature, if you are given one, is added "
+                    "to what a person approves: don't repeat it."
                 ),
                 input_schema=_object(
                     {
@@ -116,20 +166,25 @@ class Mail(Connector):
                 effect="write",
                 check=self.check_reply,
                 verify=self.verify_reply,
+                prepare=self.sign,
+                daily_limit=self.daily_limit,
             ),
         )
 
     async def search(self, scope: Scope, args: dict[str, Any]) -> str:
         self._allow(scope)
-        return await asyncio.to_thread(self._search, str(args["query"]).strip(), bool(args.get("unanswered")))
+        query, unanswered = str(args["query"]).strip(), bool(args.get("unanswered"))
+        return await asyncio.to_thread(self._search, query, unanswered, _rules(scope))
 
     async def read(self, scope: Scope, args: dict[str, Any]) -> str:
         self._allow(scope)
         offset = int(args.get("offset") or 0)
-        letter = await asyncio.to_thread(self._letter, args["id"])
+        rules = _rules(scope)
+        letter = await asyncio.to_thread(self._letter, args["id"], rules)
         text = _text(letter)
         head = [f"{h}: {letter[h]}" for h in ("From", "To", "Date", "Subject") if letter[h]]
-        head.append(f"Reply goes to: {_reply_address(letter) or '(no usable address, it cannot be answered)'}")
+        why = self._unanswerable(letter, rules)
+        head.append(f"Reply goes to: {f'(nobody, it cannot be answered: {why})' if why else _reply_address(letter)}")
         if names := [part.get_filename() or part.get_content_type() for part in letter.iter_attachments()]:
             head.append(f"Attachments (not readable here): {', '.join(names)}")
         part = text[offset : offset + PAGE]
@@ -140,6 +195,16 @@ class Mail(Connector):
     async def check_reply(self, scope: Scope, args: dict[str, Any]) -> None:
         self._allow(scope)
         await asyncio.to_thread(self._draft, scope, args)
+
+    def sign(self, scope: Scope, args: dict[str, Any]) -> dict[str, Any]:
+        signature = _rules(scope).signature
+        body = args["body"].rstrip()
+        if signature and body and not body.endswith(signature):
+            return args | {"body": f"{body}\n\n{signature}"}
+        return args
+
+    def daily_limit(self, scope: Scope) -> int | None:
+        return _rules(scope).daily_limit
 
     async def reply(self, scope: Scope, args: dict[str, Any]) -> Effect:
         self._allow(scope)
@@ -191,7 +256,7 @@ class Mail(Connector):
         value = conn.response("UIDVALIDITY")[1]
         return value[0].decode() if value and value[0] else "0"
 
-    def _search(self, query: str, unanswered: bool) -> str:
+    def _search(self, query: str, unanswered: bool, rules: MailRules) -> str:
         with self._imap() as conn:
             validity = self._open(conn)
             criteria = ["UNANSWERED"] if unanswered else []
@@ -203,34 +268,49 @@ class Mail(Connector):
             else:
                 data = _ok(conn.uid("SEARCH", *(criteria or ["ALL"])))
             uids = sorted((int(u) for u in (data[0] or b"").split()), reverse=True)
-            if not uids:
-                return "Nothing found."
-            wanted = ",".join(map(str, uids[:MAX_HITS]))
-            rows = _ok(conn.uid("FETCH", wanted, f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({HEADERS})])"))
-        lines = {}
-        for i, row in enumerate(rows):
-            if not isinstance(row, tuple):
-                continue
-            tail = rows[i + 1] if i + 1 < len(rows) and isinstance(rows[i + 1], bytes) else b""
-            about = row[0] + b" " + tail  # servers differ in where they put the flags
-            if not (uid := re.search(rb"\bUID (\d+)", about)):
-                continue
-            letter = _parse(row[1])
-            answered = " [answered]" if rb"\Answered" in about else ""
-            fields = [" ".join(str(letter[h] or "-").split()) for h in ("Date", "From", "Subject")]
-            lines[int(uid[1])] = " | ".join([f"{validity}-{uid[1].decode()}", *fields]) + answered
-        more = f"\n[{len(uids) - MAX_HITS} older ones left out]" if len(uids) > MAX_HITS else ""
-        return "\n".join(lines[uid] for uid in sorted(lines, reverse=True)) + more
+            narrowed = bool(rules.allowed or rules.blocked)
+            scanned, batch = (uids[:MAX_SCAN], 100) if narrowed else (uids[:MAX_HITS], MAX_HITS)
+            lines: list[str] = []
+            looked = 0
+            for start in range(0, len(scanned), batch):
+                part = scanned[start : start + batch]
+                wanted = ",".join(map(str, part))
+                rows = _ok(conn.uid("FETCH", wanted, f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({HEADERS})])"))
+                found = _lines(rows, validity, rules)
+                for uid in part:
+                    if len(lines) == MAX_HITS:
+                        break
+                    looked += 1
+                    if uid in found:
+                        lines.append(found[uid])
+                if len(lines) == MAX_HITS:
+                    break
+        if not lines:
+            return "Nothing found."
+        if (left := len(uids) - looked) > 0:
+            # Under rules it isn't known how many of the rest the employee may see.
+            lines.append("[older ones left out]" if narrowed else f"[{left} older ones left out]")
+        return "\n".join(lines)
 
-    def _letter(self, ref: str, headers_only: bool = False) -> EmailMessage:
+    def _letter(self, ref: str, rules: MailRules, headers_only: bool = False) -> EmailMessage:
         section = f"HEADER.FIELDS ({HEADERS})" if headers_only else ""
         with self._imap() as conn:
             uid = self._uid(ref, self._open(conn))
             rows = _ok(conn.uid("FETCH", uid, f"(UID BODY.PEEK[{section}]<0.{MAX_BYTES}>)"))
         raw = next((row[1] for row in rows if isinstance(row, tuple)), None)
-        if raw is None:
+        if raw is None or not rules.sees(letter := _parse(raw)):
             raise ToolError(f"no letter {ref[:40]!r} in the mailbox")
-        return _parse(raw)
+        return letter
+
+    def _unanswerable(self, letter: EmailMessage, rules: MailRules) -> str | None:
+        address = _reply_address(letter)
+        if address is None or address.lower() == self.config.address.lower():
+            return "it has no other sender's address"
+        if not rules.permits(address):
+            return f"{address[:100]} is not an address you may answer"
+        if rules.skip_automated and (sign := _automated(letter, address)):
+            return f"a program sent it, not a person ({sign})"
+        return None
 
     def _uid(self, ref: str, validity: str) -> str:
         match = re.fullmatch(r"(\d{1,10})-(\d{1,10})", ref)
@@ -244,10 +324,12 @@ class Mail(Connector):
             raise ToolError("the body is empty")
         if not args["subject"].strip() or re.search(r"[\x00-\x1f\x7f]", args["subject"]):
             raise ToolError("the subject must be a single line of text")
-        original = self._letter(args["id"], headers_only=True)
+        rules = _rules(scope)
+        original = self._letter(args["id"], rules, headers_only=True)
+        if why := self._unanswerable(original, rules):
+            raise ToolError(f"this letter can't be answered: {why}")
         address = _reply_address(original)
-        if address is None or address.lower() == self.config.address.lower():
-            raise ToolError("this letter can't be answered: it has no other sender's address")
+        assert address
         if args["to"].strip().lower() != address.lower():
             raise ToolError(f"a reply to this letter goes to {address}, not to {args['to'][:100]!r}")
         draft = EmailMessage(policy=email.policy.SMTP)
@@ -335,6 +417,46 @@ class _Html(HTMLParser):
     def handle_data(self, data: str) -> None:
         if not self.hidden:
             self.parts.append(re.sub(r"\s+", " ", data))
+
+
+def _rules(scope: Scope) -> MailRules:
+    return MailRules.model_validate(scope.settings)
+
+
+def _lines(rows: list[Any], validity: str, rules: MailRules) -> dict[int, str]:
+    """By uid, the search's line of each fetched letter the rules let be seen."""
+    lines = {}
+    for i, row in enumerate(rows):
+        if not isinstance(row, tuple):
+            continue
+        tail = rows[i + 1] if i + 1 < len(rows) and isinstance(rows[i + 1], bytes) else b""
+        about = row[0] + b" " + tail  # servers differ in where they put the flags
+        if not (uid := re.search(rb"\bUID (\d+)", about)):
+            continue
+        letter = _parse(row[1])
+        if not rules.sees(letter):
+            continue
+        answered = " [answered]" if rb"\Answered" in about else ""
+        fields = [" ".join(str(letter[h] or "-").split()) for h in ("Date", "From", "Subject")]
+        lines[int(uid[1])] = " | ".join([f"{validity}-{uid[1].decode()}", *fields]) + answered
+    return lines
+
+
+def _automated(letter: EmailMessage, reply_to: str) -> str | None:
+    """What shows that a program wrote the letter or reads the reply: answering it may start a loop."""
+    if str(letter["Auto-Submitted"] or "no").partition(";")[0].strip().lower() != "no":
+        return "Auto-Submitted"
+    if str(letter["Precedence"] or "").strip().lower() in ("bulk", "junk", "list"):
+        return "Precedence"
+    if header := next((h for h in ("List-Id", "List-Unsubscribe") if letter[h]), None):
+        return header
+    if str(letter["Return-Path"] or "").strip() == "<>":
+        return "a bounce"
+    local = reply_to.rpartition("@")[0].lower()
+    daemon = r"(mailer-daemon|postmaster|bounces?)(\+.*)?"
+    if re.search(r"(no|do[-_.]?not)[-_.]?reply", local) or re.fullmatch(daemon, local):
+        return "the address takes no replies"
+    return None
 
 
 def _parse(raw: bytes) -> EmailMessage:

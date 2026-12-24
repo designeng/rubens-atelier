@@ -43,3 +43,6 @@ export const dateTime = (iso: string | null): string =>
 /** "Anna K." -> "anna-k"; a name without latin letters gives "" and the person types a slug. */
 export const slugOf = (name: string): string =>
   name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+
+/** Addresses and domains typed one per line, or separated by commas. */
+export const senderList = (text: string) => text.split(/[\s,;]+/).filter(Boolean);

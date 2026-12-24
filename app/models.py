@@ -67,6 +67,7 @@ class EmployeeRef(BaseModel):
     project: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     connectors: list[str] = []
+    settings: dict[str, dict[str, Any]] = {}  # by connector
     # Tools that change things it may propose to use, "<connector>.<tool>". Needs `origin`.
     actions: list[str] = []
     origin: ActionOrigin | None = None

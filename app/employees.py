@@ -10,10 +10,10 @@ otherwise, and like any proposed note reaches prompts only once a person has app
 
 from datetime import datetime
 from string import Template
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -78,6 +78,11 @@ PERMISSIONS = Field(
     description="By `<connector>.<tool>`, for tools that change things (`writes` in GET /employees/options): "
     "`approve` = may propose, a person approves each time; `deny` = may not, as for those left out",
 )
+ConnectorSettings = dict[str, dict[str, Any]]
+SETTINGS_HELP = (
+    "By connector, for those that are `configurable` in GET /employees/options. `mail`: `allowed` and `blocked` "
+    "(addresses or domains), `skip_automated`, `daily_limit`, `signature`"
+)
 
 
 class EmployeeIn(BaseModel):
@@ -87,6 +92,7 @@ class EmployeeIn(BaseModel):
     instructions: str = Field(default="", max_length=MAX_INSTRUCTIONS)
     connectors: list[str] = Field(default_factory=list, max_length=20)
     permissions: Permissions = PERMISSIONS
+    settings: ConnectorSettings = Field(default_factory=dict, description=SETTINGS_HELP)
     model: ModelName | None = None
 
 
@@ -101,6 +107,9 @@ class EmployeePatch(BaseModel):
     instructions: str = Field(default=None, max_length=MAX_INSTRUCTIONS)
     connectors: list[str] = Field(default=None, max_length=20)
     permissions: Permissions = Field(default=None, description="Replaces all of them")
+    settings: ConnectorSettings = Field(
+        default=None, description=f"Replaces those of the connectors named, the others stay. {SETTINGS_HELP}"
+    )
     model: ModelName | None = None
     active: bool = Field(default=None)
 
@@ -114,6 +123,7 @@ class EmployeeOut(Orm):
     instructions: str
     connectors: list[str]
     permissions: Permissions
+    settings: ConnectorSettings
     model: str | None
     active: bool
     created_at: datetime
@@ -123,6 +133,7 @@ class ConnectorOut(BaseModel):
     name: str
     tools: dict[str, str] = Field(description="Description by tool name")
     writes: list[str] = Field(description="Those that change things, as `permissions` name them")
+    configurable: bool = Field(description="Whether employees have `settings` for it")
 
 
 class OptionsOut(BaseModel):
@@ -148,9 +159,23 @@ def _check(fields: dict, employee: Employee | None = None) -> dict:
     elif employee and "connectors" in fields:  # a connector given back later must not bring old permissions along
         kept = {k: v for k, v in employee.permissions.items() if k.partition(".")[0] in fields["connectors"]}
         fields["permissions"] = kept
+    if "settings" in fields:
+        given = {name: _settings(name, value) for name, value in fields["settings"].items()}
+        fields["settings"] = (employee.settings if employee else {}) | given
     if fields.get("model") and route(fields["model"]).provider == CODEX:
         raise _refuse("employees run on Claude Code only, not on codex/ models")
     return fields
+
+
+def _settings(connector: str, value: dict[str, Any]) -> dict[str, Any]:
+    model = getattr(toolbox.plugins.get(connector), "settings_model", None)
+    if model is None:
+        raise _refuse(f"{connector!r} is not a loaded connector that has settings")
+    try:
+        return model.model_validate(value).model_dump()
+    except ValidationError as e:
+        why = "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors())
+        raise _refuse(f"{connector} settings: {why}") from None
 
 
 @router.get("/employees/options")
@@ -163,6 +188,7 @@ async def employee_options() -> OptionsOut:
                 name=c.name,
                 tools={t.name: t.description for t in c.tools},
                 writes=list(toolbox.writing_tools([c.name])),
+                configurable=hasattr(c, "settings_model"),
             )
             for c in toolbox.plugins.values()
         ],

@@ -11,7 +11,7 @@ from sqlalchemy import update
 
 from app import approvals, toolbox
 from app.connectors import Effect, Scope, ToolError
-from app.connectors.mail import Mail, MailSettings, _parse, _utf7
+from app.connectors.mail import Mail, MailRules, MailSettings, _parse, _utf7
 from app.db import Employee, EmployeeAction, utcnow
 from tests.test_approvals import MailChat, Office, age, receipts, status
 
@@ -317,6 +317,146 @@ async def test_chat_shows_whom_the_letter_goes_to(db, store, mail, server):
     assert "to: bob@example.com" in card and "subject: Re: Цена" in card and "│ 10 euros." in card
     _, texts = await chat.press("Do it")
     assert "sent to bob@example.com" in texts[0] and len(server.sent) == 1
+
+
+# What one employee may do with the mailbox
+
+
+def ruled(**rules) -> Scope:
+    return Scope("office", "anna", settings=MailRules(**rules).model_dump())
+
+
+def from_(sender: str, headers: str = "") -> bytes:
+    letter = LETTER.replace(b"Bob <bob@example.com>", sender.encode())
+    return letter.replace(b"Subject:", headers.encode() + b"Subject:")
+
+
+
+@pytest.mark.parametrize(
+    "rules, seen",
+    [
+        ({}, {1, 2, 3, 4}),
+        ({"allowed": ["BOB@example.com"]}, {1}),
+        ({"allowed": ["@example.com"]}, {1, 2}),
+        ({"allowed": ["example.com"], "blocked": ["eve@example.com"]}, {1}),
+        ({"blocked": ["example.com"]}, {3, 4}),
+        ({"allowed": ["other.org"]}, {3}),
+    ],
+)
+async def test_an_employee_sees_only_the_senders_its_rules_let_through(mail, server, rules, seen):
+    server.letters = {
+        1: LETTER,
+        2: from_("eve@example.com"),
+        3: from_('"bob@example.com" <mallory@other.org>'),  # the name is not the address
+        4: from_("bob@mail.example.com"),  # a subdomain is another domain
+    }
+    found = await mail.search(ruled(**rules), {"query": ""})
+    assert {int(line.split(" ")[0].partition("-")[2]) for line in found.splitlines()} == seen
+    for uid in server.letters:
+        if uid in seen:
+            await mail.read(ruled(**rules), {"id": f"7-{uid}"})
+        else:
+            with pytest.raises(ToolError, match="no letter"):
+                await mail.read(ruled(**rules), {"id": f"7-{uid}"})
+            with pytest.raises(ToolError, match="no letter"):
+                await mail.check_reply(ruled(**rules), REPLY | {"id": f"7-{uid}"})
+
+
+async def test_letters_hidden_by_the_rules_dont_crowd_out_the_others(mail, server):
+    server.letters = {1: LETTER} | {uid: from_("eve@spam.org") for uid in range(2, 130)}
+    found = await mail.search(ruled(allowed=["example.com"]), {"query": ""})
+    assert found.startswith("7-1 | ") and len(found.splitlines()) == 1
+
+
+async def test_reply_to_cannot_lead_an_answer_outside_the_rules(mail, server):
+    server.letters[1] = from_("bob@example.com", "Reply-To: eve@evil.org\r\n")
+    scope = ruled(allowed=["example.com"])
+    assert "cannot be answered: eve@evil.org" in await mail.read(scope, {"id": "7-1"})
+    with pytest.raises(ToolError, match="not an address you may answer"):
+        await mail.reply(scope, REPLY | {"to": "eve@evil.org"})
+    assert server.sent == []
+
+
+@pytest.mark.parametrize(
+    "sender, header",
+    [
+        ("bob@example.com", "Auto-Submitted: auto-replied\r\n"),
+        ("bob@example.com", "Precedence: bulk\r\n"),
+        ("bob@example.com", "List-Id: <news.example.com>\r\n"),
+        ("bob@example.com", "Return-Path: <>\r\n"),
+        ("no-reply@example.com", ""),
+        ("MAILER-DAEMON@example.com", ""),
+    ],
+)
+async def test_programs_are_not_answered_unless_the_rules_say_so(mail, server, sender, header):
+    server.letters[1] = from_(sender, header)
+    args = REPLY | {"to": sender}
+    with pytest.raises(ToolError, match="a program sent it"):
+        await mail.check_reply(ruled(), args)
+    await mail.check_reply(ruled(skip_automated=False), args)
+
+
+@pytest.mark.parametrize("entry", ["bob", "a@b@c.com", "*.example.com", "a@x.com, b@x.com"])
+def test_rules_refuse_what_is_neither_an_address_nor_a_domain(entry):
+    with pytest.raises(ValidationError, match="neither an address nor a domain"):
+        MailRules(allowed=[entry])
+
+
+async def _ruled_office(db, store, *letters: str, **rules) -> Office:
+    office = await Office(db, store).open({"mail.reply": "approve"})
+    async with db.session() as s:
+        await s.execute(update(Employee).values(settings={"mail": MailRules(**rules).model_dump()}))
+        await s.commit()
+    office.agent.calls = [("mail.reply", REPLY | {"body": body}) for body in letters]
+    await office.factory.engine.start(office.item_id)
+    await office.factory.drain()
+    return office
+
+
+async def test_the_signature_is_on_the_card_and_in_the_letter_once(db, store, mail, server):
+    office = await _ruled_office(db, store, "10 euros.", "Yes.\n\n-- \nTeam", signature="-- \r\nTeam")
+    first, second = await office.actions()
+    assert first.args["body"] == "10 euros.\n\n-- \nTeam" and second.args["body"] == "Yes.\n\n-- \nTeam"
+    await approvals.approve(db, first.id, first.digest, "Ann")
+    await toolbox.execute(db, first.id)
+    assert server.sent[0].get_content().replace("\r\n", "\n") == first.args["body"] + "\n"
+
+
+async def test_the_daily_limit_and_newer_rules_hold_when_an_approved_reply_is_sent(db, store, mail, server):
+    office = await _ruled_office(db, store, "One.", "Two.", "Three.", daily_limit=1)
+    one, two, three = await office.actions()
+    for action in (one, two, three):
+        await approvals.approve(db, action.id, action.digest, "Ann")
+    await toolbox.execute(db, one.id)
+    await toolbox.execute(db, two.id)
+    assert await status(db, one.id) == "done" and await status(db, two.id) == "failed"
+    assert "limit of 1 in 24 hours" in await office.news()
+
+    async with db.session() as s:  # the sender was blocked after the approval
+        await s.execute(update(Employee).values(settings={"mail": {"blocked": ["bob@example.com"]}}))
+        await s.commit()
+    await toolbox.execute(db, three.id)
+    assert await status(db, three.id) == "failed" and len(server.sent) == 1
+
+
+def test_the_rules_are_set_and_checked_over_the_api(client, mail):
+    client.post("/projects", json={"slug": "office"})
+    options = client.get("/employees/options").json()
+    assert options["connectors"][0]["configurable"] is True
+    anna = {"slug": "anna", "name": "Anna", "role": "support", "connectors": ["mail"]}
+    wrong = anna | {"settings": {"mail": {"allowed": ["bob"]}}}
+    assert "neither an address" in client.post("/projects/office/employees", json=wrong).json()["detail"]
+    unknown = anna | {"settings": {"crm": {}}}
+    assert client.post("/projects/office/employees", json=unknown).status_code == 422
+    made = client.post(
+        "/projects/office/employees", json=anna | {"settings": {"mail": {"allowed": ["@Example.com "]}}}
+    ).json()
+    assert made["settings"]["mail"]["allowed"] == ["example.com"] and made["settings"]["mail"]["skip_automated"]
+    url = f"/employees/{made['id']}"
+    # A change of something else keeps the rules, and so does taking the connector away.
+    assert client.patch(url, json={"connectors": []}).json()["settings"] == made["settings"]
+    assert client.patch(url, json={"settings": {"mail": {}}}).json()["settings"]["mail"]["allowed"] == []
+    assert client.patch(url, json={"settings": None}).status_code == 422
 
 
 # Settings

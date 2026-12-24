@@ -194,14 +194,18 @@ async def create_employee(
     connectors: list[str] = [],
     model: str | None = None,
     permissions: dict[str, Literal["approve", "deny"]] = {},
+    settings: dict[str, dict] = {},
 ) -> dict:
     """Add a virtual employee, an agent that does tasks without a repository. `role` and `connectors`
     are from list_employees' `options`; connectors are its only tools. Give it work with
     create_item(employee=slug): it asks in the inbox when unsure, and a person accepts the result.
     `permissions` lets it propose actions with tools that change things (`writes` in the options), e.g.
-    {"crm.update_deal": "approve"}: a person approves each one (list_actions). Left out = denied."""
+    {"crm.update_deal": "approve"}: a person approves each one (list_actions). Left out = denied.
+    `settings` sets up a connector for this employee (`configurable` in the options), e.g. whom a mailbox
+    may answer: {"mail": {"allowed": ["example.com", "bob@other.org"]}}."""
     body = {"slug": slug, "name": name, "role": role, "instructions": instructions,
-            "connectors": connectors, "model": model, "permissions": permissions}
+            "connectors": connectors, "model": model, "permissions": permissions,
+            "settings": settings}
     return await _call("POST", f"/projects/{project}/employees", json=body)
 
 
