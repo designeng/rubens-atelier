@@ -14,6 +14,7 @@ what the factory is about: projects, the work graph, and the history of every st
   task_transcripts  a finished run's harness task and event stream, kept after Redis expires them
   contacts          people who talk to employees in a messenger
   conversations     a contact's chat with one employee, and its messages in chat_messages
+  employee_actions  what employees proposed to change outside the harness: who approved it, what came of it
   notes             project memory: lessons agents propose and people approve, put into later prompts
 
 The schema is versioned with Alembic: change a model here, then `make revision m="..."`.
@@ -25,7 +26,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -87,6 +88,9 @@ class Employee(Base):
     role: Mapped[str] = mapped_column(String(64))  # prompts/employees/<role>.md
     instructions: Mapped[str] = mapped_column(Text, default="")  # added to the role's
     connectors: Mapped[list[str]] = mapped_column(default=list)  # names from HARNESS_CONNECTORS
+    # Tools that change things, "<connector>.<tool>": "approve" (may propose, a person decides) or "deny".
+    # One that isn't listed is denied.
+    permissions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
     model: Mapped[str | None] = mapped_column(String(100))  # None = the workflow state's or the default
     active: Mapped[bool] = mapped_column(default=True)  # False: its tasks can't be started
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
@@ -294,8 +298,47 @@ class ChatMessage(Base):
     attempts: Mapped[int] = mapped_column(default=0)  # in: turns begun | out: attempts to send
     next_attempt_at: Mapped[datetime | None]  # out: None = sent or given up
     error: Mapped[str | None] = mapped_column(String(200))
+    # out: written by the harness about this action, not by the employee
+    action_id: Mapped[str | None] = mapped_column(ForeignKey("employee_actions.id"))
+    # Goes out with the buttons that decide the action, as far as its status allows by then.
+    buttons: Mapped[bool] = mapped_column(default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     handled_at: Mapped[datetime | None]  # in: answered | out: sent
+
+
+class EmployeeAction(Base):
+    """Something an employee proposed to change outside the harness, and the journal of what became of
+    it (see approvals.py). Rows are never deleted; `args` never change."""
+
+    __tablename__ = "employee_actions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))  # who proposed it
+    # Where it was proposed and its result goes: a task or a chat. Cleared if the task is deleted.
+    item_id: Mapped[str | None] = mapped_column(ForeignKey("work_items.id"), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"), index=True)
+    step: Mapped[int]  # the item's version, or the id of the first message of the chat turn
+    connector: Mapped[str] = mapped_column(String(40))
+    tool: Mapped[str] = mapped_column(String(40))
+    args: Mapped[dict[str, Any]]
+    digest: Mapped[str] = mapped_column(String(64))  # of connector, tool and args: what a person approves
+    # The same call in a step that runs again finds this row instead of adding one. None = withdrawn.
+    dedup_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    # pending → approved → executing → done | failed | unknown; pending → rejected | expired | withdrawn
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    seen_status: Mapped[str | None] = mapped_column(String(16))  # chat: the last status its agent was told
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime]  # pending: decide by | approved: begin by
+    decided_by: Mapped[str | None] = mapped_column(String(200))
+    decided_at: Mapped[datetime | None]
+    comment: Mapped[str | None] = mapped_column(Text)  # why it was rejected or withdrawn
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    result: Mapped[str | None] = mapped_column(Text)
+    # A person who found out what became of an `unknown` one.
+    resolved_by: Mapped[str | None] = mapped_column(String(200))
+    resolved_at: Mapped[datetime | None]
 
 
 class WebhookDelivery(Base):

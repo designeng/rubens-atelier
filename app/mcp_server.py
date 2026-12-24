@@ -193,12 +193,15 @@ async def create_employee(
     instructions: str = "",
     connectors: list[str] = [],
     model: str | None = None,
+    permissions: dict[str, Literal["approve", "deny"]] = {},
 ) -> dict:
     """Add a virtual employee, an agent that does tasks without a repository. `role` and `connectors`
     are from list_employees' `options`; connectors are its only tools. Give it work with
-    create_item(employee=slug): it asks in the inbox when unsure, and a person accepts the result."""
+    create_item(employee=slug): it asks in the inbox when unsure, and a person accepts the result.
+    `permissions` lets it propose actions with tools that change things (`writes` in the options), e.g.
+    {"crm.update_deal": "approve"}: a person approves each one (list_actions). Left out = denied."""
     body = {"slug": slug, "name": name, "role": role, "instructions": instructions,
-            "connectors": connectors, "model": model}
+            "connectors": connectors, "model": model, "permissions": permissions}
     return await _call("POST", f"/projects/{project}/employees", json=body)
 
 
@@ -207,6 +210,46 @@ async def invite_to_chat(employee_id: str) -> dict:
     """A one-time invite, valid for a day, with which a colleague can talk to the employee in Telegram:
     open `url`, or send `command` to the bot. Whoever uses it first gets in: give it to that person only."""
     return await _call("POST", f"/employees/{employee_id}/invites")
+
+
+@mcp.tool(annotations=READ)
+async def list_actions(
+    project: str,
+    status: Literal[
+        "pending", "approved", "executing", "done", "failed", "unknown", "rejected", "expired", "withdrawn"
+    ] | None = "pending",
+    item_id: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """What the project's virtual employees proposed to change outside the factory, newest first, with the
+    exact arguments. `pending` ones wait for a person (approve_action, reject_action), `unknown` ones for
+    somebody to check whether they were done (resolve_action). None: the whole journal."""
+    params = {k: v for k, v in {"status": status, "item_id": item_id, "limit": limit}.items() if v is not None}
+    return await _call("GET", f"/projects/{project}/actions", params=params)
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def approve_action(action_id: str, digest: str, by: str = "") -> dict:
+    """Have a pending action carried out, once, for real: a letter goes out, a deal changes. Only on the
+    user's explicit decision about this very action, after you have shown them its tool and all of its
+    arguments. `digest` is the one list_actions gave with those arguments, `by` who decided, for the
+    journal. The result appears in the journal, and where the action was proposed (its task or chat)."""
+    return await _call("POST", f"/actions/{action_id}/approve", json={"digest": digest, "by": by})
+
+
+@mcp.tool(annotations=WRITE)
+async def reject_action(action_id: str, comment: str = "", by: str = "") -> dict:
+    """Turn a pending action down: it will not be carried out. The employee reads the comment."""
+    return await _call("POST", f"/actions/{action_id}/reject", json={"comment": comment, "by": by})
+
+
+@mcp.tool(annotations=WRITE)
+async def resolve_action(
+    action_id: str, outcome: Literal["done", "failed"], comment: str = "", by: str = ""
+) -> dict:
+    """Record what became of an `unknown` action, once a person has checked. Carries nothing out."""
+    body = {"outcome": outcome, "comment": comment, "by": by}
+    return await _call("POST", f"/actions/{action_id}/resolve", json=body)
 
 
 # Board and stories

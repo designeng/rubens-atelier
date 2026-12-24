@@ -11,7 +11,12 @@ a chat never waits behind stories; the scheduler's pause and subscription limits
 A person gets in only with an invite (one-time code), which ties their chat to one employee.
 Messages of anybody else are dropped. The messenger's update is confirmed only after the message is
 stored, and a message counts as handled only together with its answer, so a crash loses neither.
-Employees' tools only read, so running a cut turn again is harmless.
+A cut turn can run again: tools either read or propose an action, and the same proposal isn't
+recorded twice.
+
+Actions an employee proposes (see app/approvals.py) go out under its answer with buttons. Only the
+person whose conversation it is can press them, and only while they have access. The process that
+got the press carries the action out; if it dies first, the worker does.
 
 Unlike notification channels (app/channels/), which only send, a Messenger also receives.
 """
@@ -32,6 +37,25 @@ class Incoming:
     private: bool  # a chat with this person alone
 
 
+@dataclass(frozen=True)
+class Press:
+    """Somebody pressed a button under a message."""
+
+    id: str
+    chat_id: str
+    message_id: str
+    sender_id: str
+    language: str
+    data: str  # the Button's
+    private: bool
+
+
+@dataclass(frozen=True)
+class Button:
+    label: str
+    data: str  # comes back in the Press; up to 64 bytes
+
+
 class MessengerError(Exception):
     """The messenger refused a call. The text is logged, so no secrets in it."""
 
@@ -48,11 +72,16 @@ class Messenger(Protocol):
     name: str  # stored with contacts and conversations
     max_text: int  # characters (UTF-16 units) one message may have
 
-    async def receive(self) -> Sequence[Incoming]:
-        """The next messages, waiting for them a while. The call after it confirms them."""
+    async def receive(self) -> Sequence[Incoming | Press]:
+        """The next messages and presses, waiting for them a while. The call after it confirms them."""
         ...
 
-    async def send(self, chat_id: str, text: str) -> None: ...
+    async def send(self, chat_id: str, text: str, buttons: Sequence[Button] = ()) -> None: ...
+
+    async def acknowledge(self, press: Press, text: str, *, close: bool) -> None:
+        """Show the text to who pressed; `close` takes the buttons off the message. A nicety: a
+        failure is logged, not raised."""
+        ...
 
     async def typing(self, chat_id: str) -> None: ...
 

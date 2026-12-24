@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import re
 import secrets
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -13,17 +14,28 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from .. import employees, memory
+from .. import approvals, employees, memory, toolbox
 from ..budget import project_spending
 from ..config import settings
-from ..db import ChatMessage, Contact, Conversation, Database, Employee, Project, aware, new_id, utcnow
+from ..db import (
+    ChatMessage,
+    Contact,
+    Conversation,
+    Database,
+    Employee,
+    EmployeeAction,
+    Project,
+    aware,
+    new_id,
+    utcnow,
+)
 from ..execution import execute_task
-from ..models import EmployeeRef, FailureReason, TaskCreate, TaskInfo, TaskStatus
+from ..models import ActionOrigin, FailureReason, TaskCreate, TaskInfo, TaskStatus
 from ..providers import reports_cost, resumable, run_routed
 from ..runner import AgentRunner
 from ..scheduler import Scheduler
 from ..store import TaskStore
-from . import Incoming, Messenger, MessengerError, SendError
+from . import Button, Incoming, Messenger, MessengerError, Press, SendError
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +46,7 @@ HISTORY_MESSAGES = 30  # a new session reads this much of the conversation so fa
 HISTORY_LIMIT = 12_000  # characters
 RETRY_DELAYS = (5, 30, 120, 600, 3600)  # seconds between attempts to send an answer
 TYPING_SECONDS = 4.0
+PRESS = re.compile(r"(yes|no|done|failed):([0-9a-f]{32}):([0-9a-f]{16})")  # a Button's data
 
 TEXTS = {
     "en": {
@@ -48,6 +61,14 @@ TEXTS = {
         "budget": "The project's budget is used up, so I can't answer. Please ask a colleague.",
         "later": "I can't answer right now: the limit is reached or agents are paused. Please write again later.",
         "failed": "I couldn't finish the answer. Please try again or put it differently.",
+        "approved": "Approved, working on it.",
+        "rejected": "Rejected.",
+        "resolved": "Noted.",
+        "decided": "This has been decided already.",
+        "expired": "Too late: the time to decide is up.",
+        "changed": "This button doesn't fit the action. Nothing was done.",
+        "forbidden": "The employee may no longer do this. Nothing was done.",
+        "not_yours": "You can't decide this.",
     },
     "ru": {
         "hello": (
@@ -61,6 +82,14 @@ TEXTS = {
         "budget": "Бюджет проекта исчерпан, поэтому ответить не получится. Обратитесь, пожалуйста, к коллегам.",
         "later": "Сейчас не могу ответить: исчерпан лимит или работа агентов приостановлена. Напишите позже.",
         "failed": "Не получилось подготовить ответ. Попробуйте ещё раз или сформулируйте иначе.",
+        "approved": "Подтверждено, выполняю.",
+        "rejected": "Отклонено.",
+        "resolved": "Записано.",
+        "decided": "Решение по этому действию уже принято.",
+        "expired": "Поздно: срок для решения истёк.",
+        "changed": "Кнопка не подходит к этому действию. Ничего не выполнено.",
+        "forbidden": "Сотруднику это больше не разрешено. Ничего не выполнено.",
+        "not_yours": "Вы не можете это решать.",
     },
 }
 
@@ -98,6 +127,30 @@ def split(text: str, limit: int) -> list[str]:
     return parts
 
 
+def _size(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def pack(lines: Sequence[str], limit: int) -> list[str]:
+    """Messages made of whole lines, so that each keeps the mark it begins with."""
+    parts: list[str] = []
+    for line in (piece for line in lines for piece in (split(line, limit) if _size(line) > limit else [line])):
+        if parts and _size(parts[-1]) + 1 + _size(line) <= limit:
+            parts[-1] += f"\n{line}"
+        else:
+            parts.append(line)
+    return [p for p in parts if p.strip()]
+
+
+def buttons_for(action: EmployeeAction, language: str) -> list[Button]:
+    choices = {approvals.PENDING: ("yes", "no"), approvals.UNKNOWN: ("done", "failed")}.get(action.status, ())
+    labels = {"yes": "yes", "no": "no", "done": "was_done", "failed": "was_not"}
+    return [
+        Button(approvals.say(language, labels[c]), f"{c}:{action.id}:{action.digest[: approvals.MIN_DIGEST]}")
+        for c in choices
+    ]
+
+
 class ChatService:
     def __init__(
         self, db: Database, store: TaskStore, messenger: Messenger, worker_id: str, runner: AgentRunner = run_routed
@@ -107,6 +160,7 @@ class ChatService:
         self.scheduler = Scheduler(store.r, _no_dispatch)
         self.wake = asyncio.Event()  # a message to answer
         self.outgoing = asyncio.Event()  # an answer to send
+        self.executing: set[asyncio.Task] = set()  # approved actions
 
     # Receiving
 
@@ -143,6 +197,67 @@ class ChatService:
             )
             await s.commit()
         self.wake.set()
+
+    async def press(self, press: Press) -> None:
+        """A decision on an action, if whoever pressed may take it: the person whose conversation the
+        action was proposed in, in that chat, while they have access."""
+        match = PRESS.fullmatch(press.data)
+        if not match or not press.private:
+            return
+        choice, action_id, digest = match.groups()
+        async with self.db.session() as s:
+            contact = await s.scalar(
+                select(Contact)
+                .join(Conversation, Conversation.contact_id == Contact.id)
+                .join(EmployeeAction, EmployeeAction.conversation_id == Conversation.id)
+                .where(
+                    EmployeeAction.id == action_id,
+                    Conversation.channel == self.messenger.name,
+                    Conversation.chat_id == press.chat_id,
+                    Conversation.active,
+                    Contact.external_id == press.sender_id,
+                    Contact.external.is_(False),
+                )
+            )
+        if contact is None:
+            log.warning("chat: %s may not decide action %s", press.sender_id, action_id)
+            await self.messenger.acknowledge(press, say(press.language, "not_yours"), close=False)
+            return
+        by = f"{contact.name} ({contact.channel}: {contact.external_id})"
+        try:
+            if choice == "yes":
+                await approvals.approve(self.db, action_id, digest, by)
+                key = "approved"
+            elif choice == "no":
+                await approvals.reject(self.db, action_id, by)
+                key = "rejected"
+            else:
+                await approvals.resolve(self.db, action_id, "done" if choice == "done" else "failed", by)
+                key = "resolved"
+        except approvals.DecisionError as e:
+            key = e.key
+        if choice == "yes":  # also on a repeated press: the first may have died before it got here
+            self._execute(action_id)
+        self.outgoing.set()  # the outcome, if there is one already
+        await self.messenger.acknowledge(press, say(press.language, key), close=True)
+
+    def _execute(self, action_id: str) -> None:
+        async def run() -> None:
+            try:
+                await toolbox.execute(self.db, action_id)
+            except Exception:
+                log.exception("chat: action %s failed", action_id)  # approvals.sweep takes care of it
+            self.outgoing.set()
+
+        task = asyncio.create_task(run())
+        self.executing.add(task)
+        task.add_done_callback(self.executing.discard)
+
+    async def finish_executing(self) -> None:
+        """Let the actions being carried out end before the process does: cut short, their outcome
+        would be unknown."""
+        if self.executing:
+            await asyncio.wait(self.executing, timeout=approvals.TOOL_TIMEOUT_SECONDS + 5)
 
     async def _conversation(self, s, msg: Incoming) -> Conversation | None:
         return await s.scalar(
@@ -203,6 +318,14 @@ class ChatService:
             conversation = Conversation(employee_id=employee.id, contact_id=contact.id, channel=channel)
             s.add(conversation)
         conversation.chat_id, conversation.active = msg.chat_id, True
+        await s.flush()
+        # The buttons of the others no longer work here.
+        others = select(Conversation.id).where(
+            Conversation.channel == channel, Conversation.chat_id == msg.chat_id, Conversation.id != conversation.id
+        )
+        await approvals.withdraw(
+            s, EmployeeAction.conversation_id.in_(others), reason="the chat moved to another employee"
+        )
 
     async def _say(self, msg: Incoming, key: str, **values: str) -> None:
         """A reply of the bot itself: worth one attempt, not stored."""
@@ -265,15 +388,19 @@ class ChatService:
         small = not limit or (conversation.context_tokens or 0) <= limit
         session = resumable(conversation.session_id, model) if small else None
         cap = settings.chat_max_budget_usd if left is None else min(left, settings.chat_max_budget_usd)
+        origin = ActionOrigin(conversation_id=conversation.id, step=messages[0].id)
         cost = 0.0
         async with self._typing(conversation.chat_id):
             while True:
                 prompt = _new_messages(contact, messages)
                 if session is None:
                     prompt = await self._opening(conversation, contact, employee, project, messages) + prompt
+                async with self.db.session() as s:
+                    actions = await approvals.report(s, conversation_id=conversation.id)
+                prompt += approvals.report_prompt(actions)
                 spec = TaskCreate(
                     prompt=prompt,
-                    employee=EmployeeRef(project=project.slug, slug=employee.slug, connectors=employee.connectors),
+                    employee=toolbox.reference(project.slug, employee, origin),
                     resume_session=session,
                     model=model,
                     max_turns=settings.chat_max_turns,
@@ -298,8 +425,10 @@ class ChatService:
         text = (info.result or "").strip() if info and info.status == TaskStatus.succeeded else ""
         if not text:
             log.warning("chat %s: no answer from task %s: %s", conversation.id, task_id, info and info.error)
-            text = say(contact.language, "later" if limited else "failed")
-        await self._finish(conversation, messages, text, task_id=task_id, info=info, cost=cost)
+            text, told = say(contact.language, "later" if limited else "failed"), None
+        else:
+            told = {a.id: a.status for a in actions}
+        await self._finish(conversation, messages, text, task_id=task_id, info=info, cost=cost, told=told)
 
     async def _finish(
         self,
@@ -309,7 +438,11 @@ class ChatService:
         task_id: str | None = None,
         info: TaskInfo | None = None,
         cost: float | None = None,
+        told: dict[str, str] | None = None,
     ) -> None:
+        """Store the answer and the cards of the actions proposed with it. `told`: the status of
+        each action as the employee read it in its prompt; None if it gave no answer, and then what it had
+        proposed by that point is taken back unseen."""
         now = utcnow()
         async with self.db.session() as s:
             conversation = await s.get_one(Conversation, before.id, with_for_update=True)
@@ -323,11 +456,43 @@ class ChatService:
                         cost_usd=cost if i == 0 else None, next_attempt_at=now, created_at=now,
                     )
                 )
+            unseen = (EmployeeAction.conversation_id == conversation.id) & EmployeeAction.seen_status.is_(None)
+            if told is None:
+                await approvals.withdraw(s, unseen, reason="the employee didn't finish its answer")
+            else:
+                await self._show_actions(s, conversation, unseen, told)
             # Not if the person started a new topic meanwhile: this session belongs to the old one.
             if info and info.session_id and conversation.topic_from == before.topic_from:
                 conversation.session_id, conversation.context_tokens = info.session_id, info.context_tokens
             await s.commit()
         self.outgoing.set()
+
+    async def _show_actions(self, s, conversation: Conversation, unseen, told: dict[str, str]) -> None:
+        """Cards of the actions that have had none, with the buttons under the last part of each."""
+        contact = await s.get_one(Contact, conversation.contact_id)
+        now = utcnow()
+        new = await s.scalars(
+            select(EmployeeAction)
+            .where(unseen, EmployeeAction.status == approvals.PENDING)
+            .order_by(EmployeeAction.created_at)
+        )
+        for action in list(new):
+            parts = pack(approvals.card(action, contact.language), self.messenger.max_text)
+            for part in parts:
+                s.add(
+                    ChatMessage(
+                        conversation_id=conversation.id, direction="out", text=part, action_id=action.id,
+                        buttons=part is parts[-1], next_attempt_at=now, created_at=now,
+                    )
+                )
+            told = {**told, action.id: action.status}
+        for action_id, status in told.items():
+            await s.execute(
+                update(EmployeeAction)
+                .where(EmployeeAction.id == action_id)
+                .values(seen_status=status)
+                .execution_options(synchronize_session=False)
+            )
 
     async def _opening(
         self,
@@ -351,7 +516,8 @@ class ChatService:
         lines: list[str] = []
         size = 0
         for m in earlier:  # the newest first, as many as fit
-            line = f"{_name(contact) if m.direction == 'in' else 'You'}: {m.text}"
+            own = "The harness, about your action" if m.action_id else "You"
+            line = f"{_name(contact) if m.direction == 'in' else own}: {m.text}"
             size += len(line)
             if size > HISTORY_LIMIT:
                 break
@@ -385,8 +551,10 @@ class ChatService:
         async with self.db.session() as s:
             rows = (
                 await s.execute(
-                    select(ChatMessage, Conversation.chat_id)
+                    select(ChatMessage, Conversation.chat_id, Contact.language, EmployeeAction)
                     .join(Conversation, Conversation.id == ChatMessage.conversation_id)
+                    .join(Contact, Contact.id == Conversation.contact_id)
+                    .outerjoin(EmployeeAction, EmployeeAction.id == ChatMessage.action_id)
                     .where(
                         ChatMessage.direction == "out",
                         ChatMessage.next_attempt_at.is_not(None),
@@ -398,7 +566,7 @@ class ChatService:
             ).all()
         held: set[str] = set()  # chats whose earlier message is still to be sent
         sent = 0
-        for message, chat_id in rows:
+        for message, chat_id, language, action in rows:
             if message.conversation_id in held:
                 continue
             if aware(message.next_attempt_at) > utcnow():
@@ -406,7 +574,8 @@ class ChatService:
                 continue
             values: dict = {"attempts": message.attempts + 1, "next_attempt_at": None}
             try:
-                await self.messenger.send(chat_id, message.text)
+                buttons = buttons_for(action, language) if action and message.buttons else []
+                await self.messenger.send(chat_id, message.text, buttons)
                 values |= {"handled_at": utcnow(), "error": None}
                 sent += 1
             except SendError as e:
@@ -478,16 +647,20 @@ class ChatService:
             for msg in incoming:
                 await self._store(msg)
 
-    async def _store(self, msg: Incoming) -> None:
+    async def _store(self, msg: Incoming | Press) -> None:
         """The next `receive` confirms the message, so it must be stored by then. If that can't be
         done the process ends unconfirmed, and gets the message again after its restart."""
+
+        async def handle() -> None:
+            await (self.press(msg) if isinstance(msg, Press) else self.receive(msg))
+
         for delay in (1, 5, 15, 30):
             try:
-                return await self.receive(msg)
+                return await handle()
             except Exception:
                 log.exception("chat: storing a message failed, trying again")
                 await asyncio.sleep(delay)
-        await self.receive(msg)
+        await handle()
 
 
 _UNANSWERED = (ChatMessage.direction == "in") & ChatMessage.handled_at.is_(None)

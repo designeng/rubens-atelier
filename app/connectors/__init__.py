@@ -10,9 +10,9 @@ Tools run in the worker's process, not in the agent's: the agent sees names, arg
 never a connector's credentials. A tool gets the Scope it is called for from the harness, not from
 the agent, so it can confine itself to that project's data whatever the agent asks for.
 
-Only tools that read are accepted for now. A step can run again after a crash, so a tool that
-changes something (sends a letter, edits a deal) needs a journal against repeats and a person's
-approval first; until both exist, a connector with such a tool is refused at startup.
+A tool with effect="write" is never run by the agent: its call becomes an action that a person
+approves and the harness runs, once (see app/approvals.py). An employee may propose only the ones
+its permissions name.
 """
 
 import importlib
@@ -22,11 +22,15 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+RESERVED = "actions"  # the harness's own tools for employees that may propose actions
 
 
 class ToolError(Exception):
     """Something the agent should read and act on ("no such document"). Its text is shown to the
-    agent, stored and logged, so no secrets in it. Of any other exception the agent sees only the type."""
+    agent, stored and logged, so no secrets in it. Of any other exception the agent sees only the type.
+
+    From a tool that writes it also means: nothing was changed. Whenever that isn't certain (a timeout,
+    a broken connection, a 5xx answer), let another exception through: a person will check."""
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,7 @@ class Tool:
     name: str  # [a-z][a-z0-9_]*, unique within the connector
     description: str  # for the agent: what it does and when to use it
     input_schema: dict[str, Any]  # JSON schema of the arguments, an object
+    # The result is shown to the agent; of a tool that writes, to the person who approved it as well.
     run: Callable[[Scope, dict[str, Any]], Awaitable[str]]
     effect: Literal["read", "write"]  # write: changes anything outside the harness
 
@@ -72,8 +77,7 @@ def _check(connector: Connector) -> None:
             raise ValueError(f"HARNESS_CONNECTORS: bad connector or tool name {name!r}")
     if len(set(tools)) != len(tools):
         raise ValueError(f"HARNESS_CONNECTORS: {connector.name} has two tools of the same name")
-    if writing := [t.name for t in connector.tools if t.effect != "read"]:
-        raise ValueError(
-            f"HARNESS_CONNECTORS: {connector.name} has tools that change things ({', '.join(writing)}); "
-            "only reading ones are supported until actions can be approved by a person"
-        )
+    if connector.name == RESERVED:
+        raise ValueError(f"HARNESS_CONNECTORS: the name {RESERVED!r} is taken by the harness")
+    if odd := [t.name for t in connector.tools if t.effect not in ("read", "write")]:
+        raise ValueError(f"HARNESS_CONNECTORS: {connector.name}: effect must be read or write ({', '.join(odd)})")

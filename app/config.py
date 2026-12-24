@@ -1,7 +1,7 @@
 import base64
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     # Connectors virtual employees may be given (JSON list; see app/connectors/): "knowledge" or a
     # dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
     connectors: list[str] = []
+    # An action an employee proposed can be approved for this long.
+    action_ttl_hours: float = Field(default=24, gt=0)
     # Chats with virtual employees (python -m app.chat): turns at once, on top of max_agents, and what
     # one turn may take.
     chat_max_agents: int = 2

@@ -40,6 +40,7 @@ celery_app.conf.update(
         "reconcile-steps": {"task": "harness.reconcile", "schedule": 60},
         # Picks up slots freed by crashed steps and windows that reset since the last dispatch.
         "dispatch": {"task": "harness.dispatch", "schedule": 15},
+        "sweep-actions": {"task": "harness.sweep_actions", "schedule": 15},
         # With webhooks on, GitHub events trigger the checks and polling is only a fallback.
         "poll-checks": {
             "task": "harness.poll_checks",
@@ -227,6 +228,24 @@ def reconcile() -> list[str]:
 @celery_app.task(name="harness.dispatch")
 def dispatch() -> list[str]:
     return asyncio.run(_with_engine(lambda engine, _store: engine.scheduler.dispatch()))
+
+
+@celery_app.task(name="harness.run_employee_action", time_limit=300)
+def run_employee_action(action_id: str) -> bool:
+    """An employee's action a person has approved. A redelivery after a crash runs nothing: the
+    action isn't `approved` any more, and `sweep_actions` hands it to a person."""
+    return asyncio.run(_with_engine(lambda engine, _store: toolbox.execute(engine.db, action_id)))
+
+
+@celery_app.task(name="harness.sweep_actions")
+def sweep_actions() -> list[str]:
+    """Expire employees' actions, give up the ones that died half-way, run the ones that got lost."""
+    from . import approvals
+
+    lost = asyncio.run(_with_engine(lambda engine, _store: approvals.sweep(engine.db)))
+    for action_id in lost:
+        run_employee_action.apply_async(args=[action_id])
+    return lost
 
 
 @celery_app.task(name="harness.poll_checks")

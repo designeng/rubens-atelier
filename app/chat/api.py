@@ -5,11 +5,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
+from .. import approvals
 from ..board_api.deps import Db, Eng, _project
 from ..board_api.schemas import Orm
-from ..db import ChatMessage, Contact, Conversation, Employee
+from ..db import ChatMessage, Contact, Conversation, Employee, EmployeeAction
 from .service import BOT_KEY, create_invite
 
 router = APIRouter()
@@ -36,6 +37,7 @@ class MessageOut(Orm):
     direction: str  # in: from the person, out: from the employee
     text: str
     task_id: str | None
+    action_id: str | None  # out: written by the harness about this action
     cost_usd: float | None
     error: str | None  # why an answer was not delivered
     created_at: datetime
@@ -102,9 +104,16 @@ async def list_messages(
 
 @router.post("/conversations/{conversation_id}/close", status_code=status.HTTP_204_NO_CONTENT)
 async def close_conversation(conversation_id: str, db: Db) -> None:
-    """Take the person's access away: the bot ignores them until they get a new invite."""
+    """Take the person's access away: the bot ignores them until they get a new invite. Actions from
+    this chat that have not begun are withdrawn."""
     async with db.session() as s:
-        (await _get(s, conversation_id)).active = False
+        await _get(s, conversation_id)
+        # The update locks the row: an action being approved right now is either begun before or withdrawn.
+        await s.execute(update(Conversation).where(Conversation.id == conversation_id).values(active=False))
+        await approvals.withdraw(
+            s, EmployeeAction.conversation_id == conversation_id, reason="the chat was closed",
+            statuses=(approvals.PENDING, approvals.APPROVED),
+        )
         await s.commit()
 
 

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.budget import project_spending
-from app.chat import Incoming, SendError
+from app.chat import Button, Incoming, Press, SendError
 from app.chat.service import BOT_KEY, MAX_ATTEMPTS, ChatService, create_invite, split
 from app.chat.telegram import Telegram, TelegramBotSettings, TelegramError
 from app.config import settings
@@ -23,11 +23,18 @@ class FakeMessenger:
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
         self.errors: list[SendError] = []
+        self.buttons: dict[str, str] = {}  # data by label, of the latest message that had some
+        self.acks: list[tuple[str, bool]] = []
 
-    async def send(self, chat_id, text):
+    async def send(self, chat_id, text, buttons=()):
         if self.errors:
             raise self.errors.pop(0)
         self.sent.append((chat_id, text))
+        if buttons:
+            self.buttons = {b.label: b.data for b in buttons}
+
+    async def acknowledge(self, press, text, *, close):
+        self.acks.append((text, close))
 
     async def typing(self, chat_id):
         pass
@@ -360,6 +367,34 @@ async def test_telegram_confirms_updates_with_the_next_call():
     assert second == replace(first, text=None)
     await bot.receive()
     assert "offset" not in calls[0] and calls[1]["offset"] == 103
+
+
+async def test_telegram_sends_buttons_and_receives_presses():
+    calls = []
+
+    def handler(request):
+        method, body = request.url.path.rsplit("/", 1)[1], json.loads(request.content)
+        calls.append((method, body))
+        if method == "answerCallbackQuery":
+            return httpx.Response(400, json={"ok": False, "description": "query is too old"})
+        query = {
+            "id": "99", "from": {"id": 7, "language_code": "ru"}, "data": "yes:1",
+            "message": {"message_id": 5, "chat": {"id": 7, "type": "private"}},
+        }
+        result = [{"update_id": 100, "callback_query": query}] if method == "getUpdates" else {}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    bot = telegram(handler)
+    await bot.send("7", "Sure?", [Button("Yes", "yes:1"), Button("No", "no:1")])
+    row = [{"text": "Yes", "callback_data": "yes:1"}, {"text": "No", "callback_data": "no:1"}]
+    assert calls[0][1]["reply_markup"] == {"inline_keyboard": [row]}
+
+    (press,) = await bot.receive()
+    assert press == Press("99", "7", "5", "7", "ru", "yes:1", True)
+    assert calls[1][1]["allowed_updates"] == ["message", "callback_query"]
+    await bot.acknowledge(press, "ok", close=True)  # a refusal is no reason to fail
+    assert [m for m, _ in calls[2:]] == ["answerCallbackQuery", "editMessageReplyMarkup"]
+    assert calls[3][1] == {"chat_id": "7", "message_id": 5, "reply_markup": {"inline_keyboard": []}}
 
 
 @pytest.mark.parametrize("status, permanent", [(403, True), (400, True), (429, False), (502, False)])

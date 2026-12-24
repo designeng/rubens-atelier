@@ -78,6 +78,8 @@ services:
     command: ["python", "-m", "app.chat"]
     restart: unless-stopped
     volumes: [workspaces:/workspaces]
+    # Approved actions being carried out get to finish.
+    stop_grace_period: 45s
 
 volumes:
   redis-data:

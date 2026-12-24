@@ -40,6 +40,7 @@ async def run() -> None:
     for connector in toolbox.plugins.values():
         for name in connector.secret_env:
             os.environ.pop(name, None)
+    service: ChatService | None = None
     try:
         while not await redis.set(LOCK, owner, nx=True, ex=LOCK_TTL):
             log.info("another chat process is running, waiting for it to stop")
@@ -54,6 +55,8 @@ async def run() -> None:
             group.create_task(service.answer_loop())
             group.create_task(service.deliver_loop())
     finally:
+        if service:
+            await service.finish_executing()
         if await redis.get(LOCK) == owner:
             await redis.delete(LOCK)
         await bot.aclose()

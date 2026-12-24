@@ -34,7 +34,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import employees, gitops, memory, scope
+from . import approvals, employees, gitops, memory, scope, toolbox
 from .actions import ACTIONS, ActionContext
 from .archive import archive_task
 from .budget import remaining
@@ -43,7 +43,7 @@ from .db import Artifact, Employee, ItemEvent, Project, Run, WorkItem, utcnow
 from .engine import COMMENT, COMMENT_PREFIX, Engine, pending_comments
 from .execution import execute_task, item_workspace
 from .github import GitHub
-from .models import EmployeeRef, FailureReason, TaskCreate, TaskStatus
+from .models import ActionOrigin, FailureReason, TaskCreate, TaskStatus
 from .providers import reports_cost, resumable, route, run_routed
 from .reflection import HIDDEN
 from .runner import AgentRunner
@@ -296,11 +296,13 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
                 limits = limits_note(st, item.state, settings.default_max_turns, cap if reports_cost(model) else None)
                 since = previous if session else None
                 prompt = await build_prompt(engine, item, project, st, since=since, limits=limits, employee=employee)
+            if employee and (interrupted or (follow_up and session)):  # the other prompts hold them as artifacts
+                prompt += approvals.report_prompt(await approvals.report(s, item_id=item.id))
             wants_files = st.scope and project.scope_check
             spec = TaskCreate(
                 prompt=prompt,
                 employee=employee
-                and EmployeeRef(project=project.slug, slug=employee.slug, connectors=employee.connectors),
+                and toolbox.reference(project.slug, employee, ActionOrigin(item_id=item.id, step=item.version)),
                 workspace_key=item.id,
                 resume_session=interrupted or session,
                 verify_command=project.verify_command if st.verify else None,
@@ -564,7 +566,9 @@ async def latest_artifact_rows(engine: Engine, item_id: str) -> dict[str, Artifa
     # An error is only news until something else is produced after it; a retry that
     # succeeded has fixed it, and later steps must not review a problem that is gone.
     # Human comments are not progress: a retry comment must not hide the error it answers.
-    last = next((a for a in reversed(rows) if not a.name.startswith("human:")), None)
+    # Neither is a decision on an action the employee had proposed before.
+    aside = ("human:", approvals.ARTIFACT_PREFIX)
+    last = next((a for a in reversed(rows) if not a.name.startswith(aside)), None)
     if last and last.name != "error":
         latest.pop("error", None)
     return latest

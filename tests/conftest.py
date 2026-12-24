@@ -149,4 +149,10 @@ def client(redis, db):
             c.checks_enqueued.append(item_ids)
 
         app.state.checks_enqueue = checks_enqueue
+        c.actions_enqueued = []
+
+        async def actions_enqueue(action_id):
+            c.actions_enqueued.append(action_id)
+
+        app.state.actions_enqueue = actions_enqueue
         yield c

@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Incoming, MessengerError, SendError
+from . import Button, Incoming, MessengerError, Press, SendError
 
 log = logging.getLogger(__name__)
 
@@ -51,18 +51,21 @@ class Telegram:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def receive(self) -> Sequence[Incoming]:
-        params: dict[str, Any] = {"timeout": POLL_SECONDS, "allowed_updates": ["message"]}
+    async def receive(self) -> Sequence[Incoming | Press]:
+        params: dict[str, Any] = {"timeout": POLL_SECONDS, "allowed_updates": ["message", "callback_query"]}
         if self._offset is not None:
             params["offset"] = self._offset
         updates = await self._call("getUpdates", params, timeout=POLL_SECONDS + 10)
         if updates:
             self._offset = max(u["update_id"] for u in updates) + 1
-        return [m for u in updates if (m := self._incoming(u))]
+        return [m for u in updates if (m := self._incoming(u) or self._press(u))]
 
-    async def send(self, chat_id: str, text: str) -> None:
+    async def send(self, chat_id: str, text: str, buttons: Sequence[Button] = ()) -> None:
         # Plain text, no parse_mode: half-valid Markdown would be refused.
-        body = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+        body: dict[str, Any] = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+        if buttons:
+            row = [{"text": b.label, "callback_data": b.data} for b in buttons]
+            body["reply_markup"] = {"inline_keyboard": [row]}
         try:
             await self._call("sendMessage", body)
         except TelegramError as e:
@@ -71,6 +74,19 @@ class Telegram:
             raise SendError(str(e), permanent=permanent, retry_after=e.retry_after) from None
         except httpx.HTTPError as e:
             raise SendError(type(e).__name__) from None
+
+    async def acknowledge(self, press: Press, text: str, *, close: bool) -> None:
+        calls: list[tuple[str, dict[str, Any]]] = [
+            ("answerCallbackQuery", {"callback_query_id": press.id, "text": text[:200]})
+        ]
+        if close:
+            message = {"chat_id": press.chat_id, "message_id": int(press.message_id)}
+            calls.append(("editMessageReplyMarkup", message | {"reply_markup": {"inline_keyboard": []}}))
+        for method, body in calls:
+            try:
+                await self._call(method, body)
+            except (TelegramError, httpx.HTTPError) as e:  # e.g. the press is too old to answer
+                log.info("%s", e if isinstance(e, TelegramError) else f"{method}: {type(e).__name__}")
 
     async def typing(self, chat_id: str) -> None:
         await self._call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
@@ -103,4 +119,19 @@ class Telegram:
             language=str(sender.get("language_code") or "")[:10],
             text=message["text"].replace("\0", "") if "text" in message else None,  # Postgres takes no NUL
             private=chat.get("type") == "private",
+        )
+
+    def _press(self, update: dict[str, Any]) -> Press | None:
+        query = update.get("callback_query") or {}
+        sender, message = query.get("from"), query.get("message")
+        if not sender or not message or "data" not in query:
+            return None
+        return Press(
+            id=str(query["id"]),
+            chat_id=str(message["chat"]["id"]),
+            message_id=str(message["message_id"]),
+            sender_id=str(sender["id"]),
+            language=str(sender.get("language_code") or "")[:10],
+            data=str(query["data"]),
+            private=message["chat"].get("type") == "private",
         )

@@ -49,9 +49,10 @@ OFFICE = Scope(project="office", employee="anna")
 # Connectors
 
 
-def test_connector_that_changes_things_is_refused(monkeypatch):
-    monkeypatch.setitem(sys.modules, "acme.crm", SimpleNamespace(create=lambda: connector(effect="write")))
-    with pytest.raises(ValueError, match="only reading"):
+@pytest.mark.parametrize("bad, why", [({"effect": "maybe"}, "read or write"), ({"name": "actions"}, "is taken")])
+def test_connector_must_say_what_it_does_and_leave_the_harness_its_name(monkeypatch, bad, why):
+    monkeypatch.setitem(sys.modules, "acme.crm", SimpleNamespace(create=lambda: connector(**bad)))
+    with pytest.raises(ValueError, match=why):
         load(["acme.crm"])
 
 

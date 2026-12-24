@@ -18,12 +18,13 @@ from datetime import timedelta
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 
-from . import notify
+from . import approvals, notify
 from .config import settings
 from .db import (
     Artifact,
     Database,
     Employee,
+    EmployeeAction,
     HumanRequest,
     ItemEvent,
     Note,
@@ -234,7 +235,8 @@ class Engine:
 
     async def delete(self, item_id: str) -> None:
         """Remove a backlog, failed or cancelled item with its runs, artifacts, requests and events.
-        Child stories lose their parent link, notes it proposed stay. The branch, workspace and issue are kept."""
+        Child stories lose their parent link, notes and actions it proposed stay. The branch, workspace
+        and issue are kept."""
         async with self.db.session() as s:
             item = await _get(s, item_id)
             wf = self.workflow(item.workflow)
@@ -255,6 +257,9 @@ class Engine:
             for model in (Artifact, HumanRequest, ItemEvent, Run):
                 await s.execute(delete(model).where(model.item_id == item_id))
             await s.execute(update(WorkItem).where(WorkItem.parent_id == item_id).values(parent_id=None))
+            await s.execute(  # the journal stays
+                update(EmployeeAction).where(EmployeeAction.item_id == item_id).values(item_id=None)
+            )
             await s.execute(update(Note).where(Note.source_item_id == item_id).values(source_item_id=None))
             await s.delete(item)
             await s.commit()
@@ -360,6 +365,8 @@ class Engine:
             .values(answer="superseded", answered_by=actor, answered_at=utcnow())
             .execution_options(synchronize_session=False)
         )
+        if wf.employee:
+            await self._withdraw_actions(s, item, st, wf.states.get(from_state) if from_state else None)
         request = None
         if st.human:
             request = HumanRequest(
@@ -383,6 +390,17 @@ class Engine:
             await self._cleanup(item.id)
             await self._start_dependents(item)
         return True
+
+    async def _withdraw_actions(self, s, item: WorkItem, st: State, before: State | None) -> None:
+        """Take back the employee's actions the move makes moot. A task that ends without success
+        needs none of them. One a person sent back is worked on anew, and the employee may propose
+        another version: a person must not find both."""
+        mine = EmployeeAction.item_id == item.id
+        if st.terminal in ("failed", "cancelled"):
+            statuses = (approvals.PENDING, approvals.APPROVED)
+            await approvals.withdraw(s, mine, reason=f"the task was {st.terminal}", statuses=statuses)
+        elif st.agent and before and before.human:
+            await approvals.withdraw(s, mine, reason="the task went back to the employee")
 
     async def start_when_ready(self, item_ids: Iterable[str]) -> list[str]:
         """Start those of the items that are in the backlog with `auto_start` on and whose blockers

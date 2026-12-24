@@ -46,6 +46,20 @@ class IssueRef(BaseModel):
     open_pr: bool = True
 
 
+class ActionOrigin(BaseModel):
+    """Where a run's proposed actions belong: a step of a task, or a turn of a chat."""
+
+    item_id: str | None = None
+    conversation_id: str | None = None
+    step: int  # the item's version, or the id of the first message the turn answers
+
+    @model_validator(mode="after")
+    def _check(self) -> "ActionOrigin":
+        if (self.item_id is None) == (self.conversation_id is None):
+            raise ValueError("either item_id or conversation_id is required")
+        return self
+
+
 class EmployeeRef(BaseModel):
     """The virtual employee a run works as. Its agent gets the connectors' tools and nothing else:
     no shell, no files."""
@@ -53,6 +67,9 @@ class EmployeeRef(BaseModel):
     project: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     connectors: list[str] = []
+    # Tools that change things it may propose to use, "<connector>.<tool>". Needs `origin`.
+    actions: list[str] = []
+    origin: ActionOrigin | None = None
 
 
 class TaskCreate(BaseModel):
