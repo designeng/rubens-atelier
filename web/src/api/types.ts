@@ -416,6 +416,16 @@ export type ActionStatus =
   | "expired"
   | "withdrawn";
 
+export interface ReceiptOut {
+  source: "response" | "lookup" | "person"; // how it is known that the action took effect
+  by: string | null;
+  ref: string | null; // what was created or changed, as the outside system names it
+  version: string | null;
+  exact: boolean; // false: it fits the action, but may be somebody else's change
+  text: string;
+  observed_at: string;
+}
+
 export interface ActionOut {
   id: string;
   employee: string;
@@ -434,6 +444,7 @@ export interface ActionOut {
   finished_at: string | null;
   result: string | null;
   resolved_by: string | null;
+  receipts: ReceiptOut[];
 }
 
 export interface InviteOut {

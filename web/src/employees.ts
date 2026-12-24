@@ -1,4 +1,4 @@
-import type { ActionOut, ActionStatus, ScheduleOut } from "./api/types";
+import type { ActionOut, ActionStatus, ReceiptOut, ScheduleOut } from "./api/types";
 
 // What the Virtual employees dialog shows, worked out apart from its components.
 
@@ -16,6 +16,13 @@ export const ACTION_LABEL: Record<ActionStatus, { label: string; tone: "" | "ok"
 
 /** Whether a person has to do something about the action. */
 export const needsDecision = (a: Pick<ActionOut, "status">): boolean => a.status === "pending" || a.status === "unknown";
+
+/** What a receipt proves and how, on one line. */
+export function receiptText(r: Pick<ReceiptOut, "source" | "by" | "ref" | "version" | "exact">): string {
+  const how = { response: "confirmed by the system's answer", lookup: "found by a later check", person: `recorded by ${r.by ?? "a person"}` };
+  const what = [r.ref, r.version && `version ${r.version}`].filter(Boolean).join(", ");
+  return `${how[r.source]}${what && `: ${what}`}${r.exact ? "" : " (fits, but may be somebody else's change)"}`;
+}
 
 export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 

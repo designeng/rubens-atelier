@@ -15,6 +15,7 @@ what the factory is about: projects, the work graph, and the history of every st
   contacts          people who talk to employees in a messenger
   conversations     a contact's chat with one employee, and its messages in chat_messages
   employee_actions  what employees proposed to change outside the harness: who approved it, what came of it
+  effect_receipts   proof that such an action took effect outside; rows are only added
   schedules         when an employee gets a task or a message without anybody asking (see schedules.py)
   notes             project memory: lessons agents propose and people approve, put into later prompts
 
@@ -340,6 +341,25 @@ class EmployeeAction(Base):
     # A person who found out what became of an `unknown` one.
     resolved_by: Mapped[str | None] = mapped_column(String(200))
     resolved_at: Mapped[datetime | None]
+
+
+class EffectReceipt(Base):
+    """Proof that an action took effect outside the harness (see approvals.py). Only ever added: triggers
+    made by migration 0017 refuse changes. More than one only if an answer came after a person's word."""
+
+    __tablename__ = "effect_receipts"
+    __table_args__ = (UniqueConstraint("action_id", "source"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    action_id: Mapped[str] = mapped_column(ForeignKey("employee_actions.id"))
+    digest: Mapped[str] = mapped_column(String(64))  # the action's: what was approved
+    source: Mapped[str] = mapped_column(String(16))  # response | lookup | person
+    by: Mapped[str | None] = mapped_column(String(200))  # the person
+    ref: Mapped[str | None] = mapped_column(Text)  # what was created or changed, as the outside system names it
+    version: Mapped[str | None] = mapped_column(Text)  # of it, after the change
+    exact: Mapped[bool] = mapped_column(default=True)  # False: it fits, but may be somebody else's doing
+    text: Mapped[str] = mapped_column(Text, default="")
+    observed_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class Schedule(Base):

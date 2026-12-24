@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from . import approvals
 from .board_api.deps import Db, _project
-from .db import Employee, EmployeeAction
+from .db import EffectReceipt, Employee, EmployeeAction
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -23,6 +23,21 @@ Status = Literal[
 By = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
 BY = Field(default="", description="Who decides, for the journal; not verified")
 Comment = Annotated[str, StringConstraints(max_length=2000)]
+
+
+class ReceiptOut(BaseModel):
+    """Proof that the action took effect outside the harness."""
+
+    source: approvals.Source = Field(
+        description="How it is known: the outside system's answer, a later look at it, or a person's word"
+    )
+    by: str | None = Field(description="The person")
+    ref: str | None = Field(description="What was created or changed, as the outside system names it")
+    version: str | None = Field(description="Its version after the change")
+    exact: bool = Field(description="False: it fits the action, but somebody else may have done the same")
+    text: str
+    digest: str
+    observed_at: datetime
 
 
 class ActionOut(BaseModel):
@@ -46,6 +61,7 @@ class ActionOut(BaseModel):
     result: str | None
     resolved_by: str | None
     resolved_at: datetime | None
+    receipts: list[ReceiptOut]
 
 
 class ApproveIn(BaseModel):
@@ -91,8 +107,9 @@ async def list_actions(
     if before:
         query = query.where(EmployeeAction.created_at < before)
     async with db.session() as s:
-        rows = await s.execute(query.order_by(EmployeeAction.created_at.desc()).limit(limit))
-        return [_out(action, employee) for action, employee in rows]
+        rows = (await s.execute(query.order_by(EmployeeAction.created_at.desc()).limit(limit))).all()
+        receipts = await approvals.receipts(s, [action.id for action, _ in rows])
+        return [_out(action, employee, receipts.get(action.id, [])) for action, employee in rows]
 
 
 @router.get("/actions/{action_id}")
@@ -101,7 +118,8 @@ async def get_action(action_id: str, db: Db) -> ActionOut:
         action = await s.get(EmployeeAction, action_id)
         if action is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "action not found")
-        return _out(action, (await s.get_one(Employee, action.employee_id)).slug)
+        receipts = await approvals.receipts(s, [action_id])
+        return _out(action, (await s.get_one(Employee, action.employee_id)).slug, receipts.get(action_id, []))
 
 
 @router.post("/actions/{action_id}/approve", status_code=status.HTTP_202_ACCEPTED)
@@ -140,6 +158,7 @@ def _by(name: str) -> str:
     return f"api: {name}" if name else "api"
 
 
-def _out(action: EmployeeAction, employee: str) -> ActionOut:
-    fields = {f: getattr(action, f) for f in ActionOut.model_fields if f not in ("employee", "shown")}
-    return ActionOut(employee=employee, shown=approvals.shown(action.args), **fields)
+def _out(action: EmployeeAction, employee: str, receipts: list[EffectReceipt]) -> ActionOut:
+    fields = {f: getattr(action, f) for f in ActionOut.model_fields if f not in ("employee", "shown", "receipts")}
+    proofs = [ReceiptOut.model_validate(r, from_attributes=True) for r in receipts]
+    return ActionOut(employee=employee, shown=approvals.shown(action.args), receipts=proofs, **fields)

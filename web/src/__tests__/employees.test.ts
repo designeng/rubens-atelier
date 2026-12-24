@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createClient } from "../api/client";
-import { daysText, needsDecision, slugOf, whenText } from "../employees";
+import { daysText, needsDecision, receiptText, slugOf, whenText } from "../employees";
 
 describe("virtual employees", () => {
   it("names days and times", () => {
@@ -14,6 +14,13 @@ describe("virtual employees", () => {
 
   it("asks a person about pending and unknown actions only", () => {
     expect((["pending", "unknown", "approved", "done"] as const).filter((status) => needsDecision({ status }))).toEqual(["pending", "unknown"]);
+  });
+
+  it("says what a receipt proves, and when it proves less", () => {
+    const r = { source: "response", by: null, ref: "Opportunity/d1", version: "2", exact: true } as const;
+    expect(receiptText(r)).toBe("confirmed by the system's answer: Opportunity/d1, version 2");
+    expect(receiptText({ ...r, source: "lookup", exact: false })).toContain("may be somebody else's change");
+    expect(receiptText({ ...r, source: "person", by: "api: Ann", ref: null, version: null })).toBe("recorded by api: Ann");
   });
 
   it("suggests a slug the API accepts, or none", () => {

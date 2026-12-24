@@ -7,6 +7,7 @@ action for a person to approve (see approvals.py); `execute` runs it afterwards.
 import asyncio
 import copy
 import logging
+from dataclasses import replace
 from typing import Any
 
 from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool, create_sdk_mcp_server
@@ -14,7 +15,7 @@ from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool, create_sdk_mcp_serv
 from . import approvals
 from .approvals import TOOL_TIMEOUT_SECONDS
 from .config import settings
-from .connectors import RESERVED, Connector, Scope, Tool, ToolError, load
+from .connectors import RESERVED, Connector, Effect, Scope, Tool, ToolError, load
 from .db import Database, Employee, EmployeeAction, Project
 from .models import ActionOrigin, EmployeeRef
 
@@ -86,7 +87,7 @@ def _wrap(connector: str, tool: Tool, scope: Scope) -> SdkMcpTool:
             # Only the type: the text may hold a URL with a token in it.
             log.warning("connector %s: %s failed for %s: %s", connector, tool.name, scope, type(e).__name__)
             return _result(f"{tool.name} failed: {type(e).__name__}", error=True)
-        return _result(_cut(text))
+        return _result(_cut(str(text)))
 
     return SdkMcpTool(tool.name, tool.description, tool.input_schema, handler)
 
@@ -155,20 +156,22 @@ async def execute(db: Database, action_id: str) -> bool:
         return False
     action, project, employee = claimed
     scope = Scope(project=project, employee=employee, action=action.id)
+    source: approvals.Source = "response"
+    result: str | Effect
     try:
         async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):
-            text = await tool.run(scope, copy.deepcopy(action.args))
-        status, result = approvals.DONE, _cut(str(text))
+            done = await tool.run(scope, copy.deepcopy(action.args))
+        status, result = approvals.DONE, _effect(done)
     except ToolError as e:
         status, result = approvals.FAILED, str(e)
     except Exception as e:
         # The request may have got through. Only the type: the text may hold a token.
         status, result = approvals.UNKNOWN, type(e).__name__
         if proof := await _proof(tool, scope, action):
-            status, result = approvals.DONE, proof
+            status, result, source = approvals.DONE, proof, "lookup"
     for delay in (1, 5, None):
         try:
-            await approvals.finish(db, action_id, status, result)
+            await approvals.finish(db, action_id, status, result, source)
             break
         except Exception:
             # Without this it stays `executing`, and `sweep` will call its outcome unknown.
@@ -178,7 +181,7 @@ async def execute(db: Database, action_id: str) -> bool:
     return True
 
 
-async def _proof(tool: Tool, scope: Scope, action: EmployeeAction) -> str | None:
+async def _proof(tool: Tool, scope: Scope, action: EmployeeAction) -> Effect | None:
     """What proves that an action of unknown outcome was carried out, if the tool can tell."""
     if tool.verify is None:
         return None
@@ -188,7 +191,7 @@ async def _proof(tool: Tool, scope: Scope, action: EmployeeAction) -> str | None
     except Exception as e:
         log.warning("action %s: its outcome could not be looked up: %s", action.id, type(e).__name__)
         return None
-    return proof and _cut(proof)
+    return _effect(proof) if proof else None
 
 
 async def recheck(db: Database) -> list[str]:
@@ -203,9 +206,14 @@ async def recheck(db: Database) -> list[str]:
         tool = writing_tools([action.connector]).get(approvals.name_of(action))
         scope = Scope(project=project.slug, employee=employee.slug, action=action.id)
         if tool and (proof := await _proof(tool, scope, action)):
-            await approvals.finish(db, action_id, approvals.DONE, proof)
+            await approvals.finish(db, action_id, approvals.DONE, proof, "lookup")
             found.append(action_id)
     return found
+
+
+def _effect(done: str | Effect) -> Effect:
+    effect = done if isinstance(done, Effect) else Effect(str(done))
+    return replace(effect, text=_cut(effect.text))
 
 
 def _cut(text: str) -> str:

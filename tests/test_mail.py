@@ -10,10 +10,10 @@ from pydantic import ValidationError
 from sqlalchemy import update
 
 from app import approvals, toolbox
-from app.connectors import Scope, ToolError
+from app.connectors import Effect, Scope, ToolError
 from app.connectors.mail import Mail, MailSettings, _parse, _utf7
 from app.db import Employee, EmployeeAction, utcnow
-from tests.test_approvals import MailChat, Office, age, status
+from tests.test_approvals import MailChat, Office, age, receipts, status
 
 OFFICE = Scope("office", "anna")
 LETTER = b"""From: Bob <bob@example.com>\r
@@ -203,7 +203,8 @@ async def test_a_refused_login_is_explained_without_the_password(mail, server):
 
 
 async def test_a_reply_goes_to_the_sender_and_into_the_thread(mail, server):
-    assert await mail.reply(Scope("office", "anna", "a1"), REPLY) == "sent to bob@example.com"
+    done = await mail.reply(Scope("office", "anna", "a1"), REPLY)
+    assert done == Effect("sent to bob@example.com", ref="<action-a1@example.org>")
     (sent,) = server.sent
     assert (sent["To"], sent["Subject"], sent["From"]) == ("bob@example.com", "Re: Цена", "Команда <team@example.org>")
     assert (sent["In-Reply-To"], sent["References"]) == ("<q1@example.com>", "<q0@example.com> <q1@example.com>")
@@ -274,6 +275,8 @@ async def test_a_broken_connection_is_cleared_up_by_the_sent_letters(db, store, 
     assert len(server.sent) == accepted
     if accepted:
         assert "found among the sent letters" in await office.news()
+        (receipt,) = await receipts(db, action.id)
+        assert (receipt.source, receipt.exact, receipt.ref) == ("lookup", True, f"<action-{action.id}@example.org>")
 
 
 async def test_a_letter_sent_by_a_process_that_died_is_found(db, store, mail, server, monkeypatch):

@@ -7,7 +7,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.connectors import Scope, ToolError
+from app.connectors import Effect, Scope, ToolError
 from app.connectors.espocrm import EspoCrm, EspoSettings
 
 OFFICE = Scope("office", "anna", "a1")
@@ -41,14 +41,16 @@ class Crm:
         if self.write_fails is None or self.happens_anyway:
             body = json.loads(request.content)
             if request.method == "POST":
-                self.notes.append({"post": body["post"], "createdAt": "2026-12-24", "createdByName": "anna"})
+                record = {"id": "n1", "post": body["post"], "createdAt": "2026-12-24", "createdByName": "anna"}
+                self.notes.append(record)
             elif int(request.headers["x-version-number"]) != self.deal["versionNumber"]:
                 return httpx.Response(409, headers={"X-Status-Reason": "modified"})
             else:
                 self.deal |= body | {"versionNumber": self.deal["versionNumber"] + 1}
+                record = self.deal
         if isinstance(self.write_fails, Exception):
             raise self.write_fails
-        return self.write_fails or httpx.Response(200, json={})
+        return self.write_fails or httpx.Response(200, json=record)
 
     def writes(self):
         return [r for r in self.requests if r.method != "GET"]
@@ -106,7 +108,8 @@ async def test_a_change_that_cannot_work_is_not_proposed(espo, crm, wrong, why):
 
 async def test_changes_only_what_was_approved(espo, crm):
     await espo.check_update(OFFICE, CHANGE)
-    assert await espo.update_deal(OFFICE, CHANGE | {"amount": 0}) == "changed: stage = Negotiation, amount = 0"
+    done = await espo.update_deal(OFFICE, CHANGE | {"amount": 0})
+    assert done == Effect("changed: stage = Negotiation, amount = 0", ref="Opportunity/d1", version="2")
     (write,) = crm.writes()
     assert json.loads(write.content) == {"stage": "Negotiation", "amount": 0}
     # The deal has moved on: the approval was for what the person saw.
@@ -117,9 +120,9 @@ async def test_changes_only_what_was_approved(espo, crm):
 async def test_adds_a_note_with_a_reference_to_the_action(espo, crm):
     await espo.check_note(OFFICE, NOTE)
     assert await espo.verify_note(OFFICE, NOTE) is None
-    await espo.add_note(OFFICE, NOTE)
+    assert (await espo.add_note(OFFICE, NOTE)).ref == "Note/n1"
     assert crm.notes[0]["post"] == "Bob called back\n\n[action a1]"
-    assert await espo.verify_note(OFFICE, NOTE) == "the note is in the CRM"
+    assert await espo.verify_note(OFFICE, NOTE) == Effect("the note is in the CRM", ref="Note/n1")
     assert await espo.verify_note(Scope("office", "anna", "a2"), NOTE) is None
     with pytest.raises(ToolError, match="empty"):
         await espo.check_note(OFFICE, NOTE | {"text": " "})
@@ -143,7 +146,15 @@ async def test_a_broken_answer_leaves_the_outcome_open_until_it_is_looked_up(esp
     crm.happens_anyway = True
     with pytest.raises(httpx.HTTPError):
         await espo.update_deal(OFFICE, CHANGE)
-    assert "has these values" in await espo.verify_update(OFFICE, CHANGE)
+    found = await espo.verify_update(OFFICE, CHANGE)
+    # A colleague may have made the same change, so it proves less than the CRM's own answer.
+    assert (found.ref, found.version, found.exact) == ("Opportunity/d1", "2", False)
+
+
+async def test_an_odd_answer_does_not_make_a_change_uncertain(espo, crm):
+    crm.write_fails = httpx.Response(200, text="<html>")
+    done = await espo.update_deal(OFFICE, CHANGE)
+    assert (done.ref, done.version) == ("Opportunity/d1", "")
 
 
 async def test_a_wrong_key_is_for_a_person_to_fix(crm):

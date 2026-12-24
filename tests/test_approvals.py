@@ -11,8 +11,17 @@ from app import approvals, toolbox
 from app.approvals import DecisionError, describe
 from app.chat import Press
 from app.chat.service import pack
-from app.connectors import Scope, Tool, ToolError
-from app.db import Artifact, ChatMessage, Conversation, Employee, EmployeeAction, WorkItem, utcnow
+from app.connectors import Effect, Scope, Tool, ToolError
+from app.db import (
+    Artifact,
+    ChatMessage,
+    Conversation,
+    EffectReceipt,
+    Employee,
+    EmployeeAction,
+    WorkItem,
+    utcnow,
+)
 from app.models import ActionOrigin, EmployeeRef, FailureReason
 from app.runner import AgentOutcome
 from tests.test_chat import Chat, msg
@@ -37,6 +46,7 @@ class Mail:
         self.sent: list[tuple[Scope, dict]] = []
         self.error: BaseException | None = None
         self.gate: asyncio.Event | None = None
+        self.effect: str | Effect = "message id 17"
         self.tools = [
             Tool("find", "Find a letter.", {"type": "object", "properties": {}}, self.find, "read"),
             Tool("send", "Send a letter.", SCHEMA, self.send, "write"),
@@ -53,7 +63,7 @@ class Mail:
         if self.error:
             raise self.error
         args.clear()  # a careless tool must not change the journal
-        return "message id 17"
+        return self.effect
 
 
 @pytest.fixture
@@ -144,6 +154,11 @@ async def age(db, action_id, **values):
 async def status(db, action_id) -> str:
     async with db.session() as s:
         return (await s.get(EmployeeAction, action_id)).status
+
+
+async def receipts(db, action_id) -> list[EffectReceipt]:
+    async with db.session() as s:
+        return (await approvals.receipts(s, [action_id])).get(action_id, [])
 
 
 # Proposing
@@ -360,6 +375,63 @@ async def test_a_slow_process_still_reports_what_really_happened(office, db):
     await approvals.sweep(db)
     await approvals.finish(db, action.id, "done", "sent after all")
     assert await status(db, action.id) == "done"
+
+
+# Receipts
+
+
+async def test_a_done_action_has_a_receipt_of_what_was_approved(office, db, mail, monkeypatch):
+    (action,) = await office.propose()
+    monkeypatch.setattr(mail, "effect", Effect("sent", ref="<17@example.org>", version="3"))
+    await approvals.approve(db, action.id, action.digest, "Ann")
+    assert await receipts(db, action.id) == []
+    await toolbox.execute(db, action.id)
+    (receipt,) = await receipts(db, action.id)
+    assert (receipt.source, receipt.digest, receipt.exact, receipt.by) == ("response", action.digest, True, None)
+    assert (receipt.text, receipt.ref, receipt.version) == ("sent", "<17@example.org>", "3")
+    assert (await office.actions())[0].result == "sent"
+
+
+@pytest.mark.parametrize("error", [ToolError("no such address"), ConnectionResetError()])
+async def test_without_an_effect_there_is_no_receipt(office, db, mail, error):
+    (action,) = await office.propose()
+    mail.error = error
+    await approvals.approve(db, action.id, action.digest, "Ann")
+    await toolbox.execute(db, action.id)
+    assert await receipts(db, action.id) == []
+
+
+async def test_status_and_receipt_are_written_together_or_not_at_all(office, db, monkeypatch):
+    (action,) = await office.propose()
+    await approvals.approve(db, action.id, action.digest, "Ann")
+    await approvals.begin(db, action.id, None)
+
+    async def breaks(*args):
+        raise ConnectionResetError
+
+    with monkeypatch.context() as m:
+        m.setattr(approvals, "_receipt", breaks)
+        with pytest.raises(ConnectionResetError):
+            await approvals.finish(db, action.id, "done", "sent")
+    assert (await status(db, action.id), await receipts(db, action.id)) == ("executing", [])
+    assert "Status: done" not in await office.news()
+
+
+@pytest.mark.parametrize("word, sources", [("done", ["person", "response"]), ("failed", ["response"])])
+async def test_an_answer_after_a_persons_word_is_kept_beside_it(office, db, word, sources):
+    (action,) = await office.propose()
+    await approvals.approve(db, action.id, action.digest, "Ann")
+    await approvals.begin(db, action.id, None)
+    await age(db, action.id, started_at=utcnow() - approvals.STALE - timedelta(seconds=1))
+    await approvals.sweep(db)
+    await approvals.resolve(db, action.id, word, "Ann", "I asked Bob")
+    for _ in range(2):  # the journal is written again if it seemed to fail
+        await approvals.finish(db, action.id, "done", "sent after all")
+    found = await receipts(db, action.id)
+    assert [r.source for r in found] == sources and found[-1].text == "sent after all"
+    if word == "done":
+        assert (found[0].by, found[0].text) == ("Ann", "I asked Bob")
+    assert ((await office.actions())[0].status, (await office.actions())[0].result) == (word, "I asked Bob")
 
 
 async def test_an_approved_action_whose_message_got_lost_is_found(office, db):
@@ -609,6 +681,9 @@ async def test_api_approves_what_was_seen(client, db, mail):
     assert client.actions_enqueued == [action["id"]]
     await toolbox.execute(db, action["id"])
     assert client.get(url).json()["result"] == "message id 17"
+    (receipt,) = client.get(url).json()["receipts"]
+    assert (receipt["source"], receipt["digest"], receipt["exact"]) == ("response", action["digest"], True)
+    assert client.get("/projects/office/actions").json()[0]["receipts"] == [receipt]
     assert client.get("/projects/office/actions", params={"status": "pending"}).json() == []
     assert client.get("/actions/nope").status_code == client.post("/actions/nope/reject", json={}).status_code == 404
 
