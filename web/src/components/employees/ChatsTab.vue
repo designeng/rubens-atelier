@@ -80,7 +80,7 @@ async function close(c: ConversationOut) {
         </tr>
       </tbody>
     </table>
-    <p v-else class="subtle none">No chats yet. Invite a colleague on the Employees tab.</p>
+    <p v-else class="subtle none">No chats yet. Invite a colleague on the Team tab.</p>
   </template>
 </template>
 

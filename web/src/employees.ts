@@ -1,6 +1,7 @@
-import type { ActionOut, ActionStatus, ReceiptOut, ScheduleOut } from "./api/types";
+import type { ActionOut, ActionStatus, Board, EmployeeOut, ItemOut, ReceiptOut, ScheduleOut } from "./api/types";
+import { isRunning } from "./format";
 
-// What the Virtual employees dialog shows, worked out apart from its components.
+// What the Employees screen shows, worked out apart from its components.
 
 export const ACTION_LABEL: Record<ActionStatus, { label: string; tone: "" | "ok" | "warn" | "bad" | "info" }> = {
   pending: { label: "waits for you", tone: "warn" },
@@ -43,3 +44,34 @@ export const dateTime = (iso: string | null): string =>
 /** "Anna K." -> "anna-k"; a name without latin letters gives "" and the person types a slug. */
 export const slugOf = (name: string): string =>
   name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+
+/** The writing tools the employee may propose to use; a person approves every use. */
+export const mayPropose = (e: Pick<EmployeeOut, "permissions">): string[] =>
+  Object.entries(e.permissions).filter(([, v]) => v === "approve").map(([tool]) => tool);
+
+export interface Workload {
+  working: ItemOut[]; // started and not waiting for a person; those running right now first
+  waiting: ItemOut[]; // wait for a person's answer
+  backlog: number;
+  status: { label: string; tone: "" | "accent" | "info" };
+}
+
+/** What an employee is busy with, from the board. Chat replies aren't tasks and aren't seen here, so
+ *  nobody is called idle: only "no tasks in progress". */
+export function workload(e: Pick<EmployeeOut, "id" | "active">, board: Board): Workload {
+  const mine = (items: ItemOut[]) => items.filter((i) => i.employee_id === e.id);
+  const running = (i: ItemOut) => !!i.progress && isRunning(i.progress);
+  const working = mine(board.working).sort((a, b) => Number(running(b)) - Number(running(a)));
+  const status: Workload["status"] = working.some(running)
+    ? { label: "working", tone: "accent" }
+    : working.length
+      ? { label: "queued", tone: "info" }
+      : { label: e.active ? "no tasks in progress" : "inactive", tone: "" };
+  return { working, waiting: mine(board.needs_human), backlog: mine(board.backlog).length, status };
+}
+
+/** The employee's next scheduled run. */
+export const nextRun = (e: Pick<EmployeeOut, "id">, schedules: ScheduleOut[]): ScheduleOut | null =>
+  schedules
+    .filter((s) => s.employee_id === e.id && s.active && s.next_run_at)
+    .sort((a, b) => Date.parse(a.next_run_at!) - Date.parse(b.next_run_at!))[0] ?? null;

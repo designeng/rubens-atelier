@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createClient } from "../api/client";
-import { daysText, needsDecision, receiptText, slugOf, whenText } from "../employees";
+import type { Board, ItemOut, ScheduleOut } from "../api/types";
+import { daysText, mayPropose, needsDecision, nextRun, receiptText, slugOf, whenText, workload } from "../employees";
 
 describe("virtual employees", () => {
   it("names days and times", () => {
@@ -21,6 +22,33 @@ describe("virtual employees", () => {
     expect(receiptText(r)).toBe("confirmed by the system's answer: Opportunity/d1, version 2");
     expect(receiptText({ ...r, source: "lookup", exact: false })).toContain("may be somebody else's change");
     expect(receiptText({ ...r, source: "person", by: "api: Ann", ref: null, version: null })).toBe("recorded by api: Ann");
+  });
+
+  it("tells what an employee is busy with", () => {
+    const task = (id: string, employee_id: string | null, status?: string) =>
+      ({ id, employee_id, progress: status ? { kind: "agent", step: "work", status, task_id: "t" } : null }) as unknown as ItemOut;
+    const board = {
+      backlog: [task("b", "e1")],
+      working: [task("q", "e1", "queued"), task("r", "e1", "running"), task("other", "e2", "queued"), task("code", null, "running")],
+      needs_human: [task("n", "e1")],
+      done: [],
+      failed: [],
+    } as Board;
+    const busy = workload({ id: "e1", active: true }, board);
+    expect(busy.working.map((i) => i.id)).toEqual(["r", "q"]);
+    expect(busy.waiting.map((i) => i.id)).toEqual(["n"]);
+    expect([busy.backlog, busy.status.label]).toEqual([1, "working"]);
+    expect(workload({ id: "e2", active: true }, board).status.label).toBe("queued");
+    expect(workload({ id: "e3", active: true }, board).status.label).toBe("no tasks in progress");
+    expect(workload({ id: "e3", active: false }, board).status.label).toBe("inactive");
+  });
+
+  it("finds the next scheduled run and what may be proposed", () => {
+    const plan = (id: string, next_run_at: string | null, active = true) => ({ id, employee_id: "e1", active, next_run_at }) as ScheduleOut;
+    const plans = [plan("late", "2027-01-02T00:00:00Z"), plan("soon", "2027-01-01T00:00:00Z"), plan("off", "2026-01-01T00:00:00Z", false), plan("over", null)];
+    expect(nextRun({ id: "e1" }, plans)?.id).toBe("soon");
+    expect(nextRun({ id: "e2" }, plans)).toBeNull();
+    expect(mayPropose({ permissions: { "mail.reply": "approve", "crm.update": "deny" } })).toEqual(["mail.reply"]);
   });
 
   it("suggests a slug the API accepts, or none", () => {
