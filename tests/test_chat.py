@@ -119,6 +119,22 @@ def chat(db, store):
     return Chat(db, store)
 
 
+async def test_a_chat_is_told_of_changed_settings_once(chat):
+    employee_id = await chat.hire()
+    await chat.invite(employee_id)
+    await chat.says("hi")
+    await chat.says("again")
+    async with chat.db.session() as s:
+        (await s.get_one(Employee, employee_id)).instructions = "Quote in dollars."
+        await s.commit()
+    await chat.says("and now?")
+    await chat.says("thanks")
+
+    told = ["Quote in dollars." in spec.prompt for spec in chat.agent.specs]
+    assert told == [False, False, True, False]
+    assert chat.agent.resumes[2] == "s1"
+
+
 async def test_a_colleague_gets_in_with_an_invite_and_gets_answers(chat):
     await chat.invite(await chat.hire())
     assert "I'm Anna" in chat.messenger.texts()[0]

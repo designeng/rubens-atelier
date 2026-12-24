@@ -242,6 +242,7 @@ async def ensure_workspace(gh: GitHub, project: Project, item: WorkItem) -> Path
 
 async def _agent(item, project, st: State, engine, store, worker_id, runner) -> str | None:
     db = engine.db
+    brief = None  # stays so for a run started by an earlier delivery: its session is told next time
     async with db.session() as s:
         run = await s.scalar(select(Run).where(Run.item_id == item.id, Run.version == item.version))
         if run is None:
@@ -298,6 +299,11 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
                 prompt = await build_prompt(engine, item, project, st, since=since, limits=limits, employee=employee)
             if employee and (interrupted or (follow_up and session)):  # the other prompts hold them as artifacts
                 prompt += approvals.report_prompt(await approvals.report(s, item_id=item.id))
+            if employee:
+                template = (settings.prompts_dir / f"{st.agent}.md").read_text()
+                brief = employees.Brief(store.r, template, employee, project.slug)
+                if resumed := interrupted or session:
+                    prompt = await brief.update(resumed) + prompt
             wants_files = st.scope and project.scope_check
             spec = TaskCreate(
                 prompt=prompt,
@@ -355,6 +361,9 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             await store.r.expire(key, settings.result_ttl_seconds)
         log.warning("item %s: %s hit a subscription limit, requeued", item.id, st.agent)
         return RATE_LIMITED
+
+    if brief and info.session_id and info.status == TaskStatus.succeeded:
+        await brief.told(info.session_id)
 
     reason = info.failure_reason
     if reason == FailureReason.worker_lost:

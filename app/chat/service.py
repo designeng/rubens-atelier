@@ -393,11 +393,15 @@ class ChatService:
         cap = min(v for v in (settings.chat_max_budget_usd, left, allowance) if v is not None)
         origin = ActionOrigin(conversation_id=conversation.id, step=messages[0].id)
         cost = 0.0
+        template = (settings.prompts_dir / "chat.md").read_text()
+        brief = employees.Brief(self.store.r, template, employee, project.slug)
         async with self._typing(conversation.chat_id):
             while True:
                 prompt = _new_messages(contact, messages)
                 if session is None:
                     prompt = await self._opening(conversation, contact, employee, project, messages) + prompt
+                else:
+                    prompt = await brief.update(session) + prompt
                 async with self.db.session() as s:
                     actions = await approvals.report(s, conversation_id=conversation.id)
                 prompt += approvals.report_prompt(actions)
@@ -431,6 +435,8 @@ class ChatService:
             text, told = say(contact.language, "later" if limited else "failed"), None
         else:
             told = {a.id: a.status for a in actions}
+            if info.session_id:
+                await brief.told(info.session_id)
         await self._finish(conversation, messages, text, task_id=task_id, info=info, cost=cost, told=told)
 
     async def _finish(
