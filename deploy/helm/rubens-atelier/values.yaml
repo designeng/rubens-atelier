@@ -83,6 +83,7 @@ worker:
     kubeletSeccompDir: /var/lib/kubelet/seccomp
     installerImage: busybox:1.37
     # On AppArmor nodes (Ubuntu) the runtime's default profile may block the mounts: "Unconfined".
+    # Ubuntu 24.04+ nodes need the profile in docker/apparmor-bwrap as well.
     appArmorProfile: ""
 
 beat:

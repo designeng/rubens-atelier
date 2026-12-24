@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from app import sandbox_check
 from app.models import TaskCreate
 from app.runner import run_claude
 from tests.conftest import git
@@ -68,6 +69,11 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def test_the_workers_startup_probe_agrees():
+    # It must fail wherever the next test's Bash does, or the board shows a working sandbox.
+    assert sandbox_check.probe() == {"ok": True, "detail": "ok"}
 
 
 async def test_hostile_agent_gets_no_credentials_and_plants_nothing(tmp_path, origin, monkeypatch):

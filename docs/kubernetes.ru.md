@@ -67,7 +67,7 @@ Bash агента работает в bubblewrap. В Kubernetes для этог�
 
 Pod Security: `procMount: Unmasked` и `hostPath` могут не пройти уровни `baseline` и `restricted`. Тогда для namespace нужен уровень `privileged` или исключение. Привилегированных контейнеров в чарте нет.
 
-На узлах с AppArmor (Ubuntu) стандартный профиль может запретить монтирование: задайте `worker.sandbox.appArmorProfile: Unconfined`.
+На узлах с AppArmor (Ubuntu) стандартный профиль может запретить монтирование: задайте `worker.sandbox.appArmorProfile: Unconfined`. На узлах с Ubuntu 24.04 и новее нужен ещё профиль для bubblewrap: команды установки в [docker/apparmor-bwrap](../docker/apparmor-bwrap).
 
 Работает ли песочница, показывают `helm test`, поле `sandbox` в `/healthz` и предупреждение на доске. `worker.sandbox.enabled: false` её отключает, и тогда Bash агента читает секреты воркера. Только для доверенных задач.
 
