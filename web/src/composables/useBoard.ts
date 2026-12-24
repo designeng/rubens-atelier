@@ -165,6 +165,7 @@ export function useBoard() {
       slug.value =
         known(parseHash(location.hash).project) ?? known(storage.get("project")) ?? projects.value[0]?.slug ?? "";
       if (slug.value) storage.set("project", slug.value);
+      warnUnknown(parseHash(location.hash).project);
     } finally {
       loaded.value = true;
     }
@@ -174,6 +175,12 @@ export function useBoard() {
       history.replaceState(null, "", boardHash({ project: slug.value, view: view.value, item: id, tab }));
     }
     syncFromHash();
+  }
+
+  // A link to a project that isn't there must not pass another one off as it.
+  function warnUnknown(linked: string | null): void {
+    if (linked && !projects.value.some((p) => p.slug === linked))
+      toasts.push(`Project “${linked}” wasn't found${slug.value ? `; this is ${slug.value}` : ""}.`, "error");
   }
 
   async function refreshGithub(): Promise<void> {
@@ -214,6 +221,7 @@ export function useBoard() {
     const { project, item: id, tab } = parseHash(location.hash);
     itemTab.value = tab;
     view.value = parseView(location.hash);
+    if (projects.value.length) warnUnknown(project);
     if (project && project !== slug.value && projects.value.some((p) => p.slug === project)) {
       switchProject(project);
       refresh().catch(fail);

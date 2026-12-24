@@ -6,6 +6,7 @@ import { changedFields, draftKey, drafts } from "../../drafts";
 import { useFormErrors } from "../../formErrors";
 import { URGENCY_LEVELS, urgencyLabel } from "../../urgency";
 import Field from "../ui/Field.vue";
+import BlockerPicker from "./BlockerPicker.vue";
 
 // Edit the story in place. A step waiting for a slot picks the changes up when it starts,
 // a running one from the next agent step; a new priority reorders the queue right away.
@@ -73,10 +74,8 @@ async function saveEdit(): Promise<void> {
         <option v-for="l in URGENCY_LEVELS" :key="l.value" :value="l.value">{{ l.label }}</option>
       </select>
     </Field>
-    <Field label="Blocked by" for="eBlockedBy" hint="These must succeed before this story can start. Ctrl/⌘-click to pick several.">
-      <select id="eBlockedBy" v-model="draft.blocked_by" multiple size="5" aria-describedby="eBlockedBy-hint">
-        <option v-for="x in blockerChoices" :key="x.id" :value="x.id">{{ x.title }} · {{ x.state || "backlog" }}</option>
-      </select>
+    <Field label="Blocked by" for="eBlockedBy" :hint="`These must succeed before this story can start. Picked: ${draft.blocked_by.length}.`">
+      <BlockerPicker v-model="draft.blocked_by" :choices="blockerChoices" />
     </Field>
     <div class="row">
       <span class="err" role="alert">{{ err }}</span>

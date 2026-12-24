@@ -140,9 +140,30 @@ async def list_models() -> dict:
 
 
 @router.get("/projects")
-async def list_projects(db: Db) -> list[ProjectOut]:
+async def list_projects(db: Db, engine: Eng) -> list[ProjectOut]:
     async with db.session() as s:
-        return [await _project_out(s, p) for p in await s.scalars(select(Project).order_by(Project.slug))]
+        waiting = await _waiting(s, engine)
+        return [
+            (await _project_out(s, p)).model_copy(update={"waiting": waiting.get(p.id, 0)})
+            for p in await s.scalars(select(Project).order_by(Project.slug))
+        ]
+
+
+async def _waiting(s, engine: Engine) -> dict[str, int]:
+    """By project id: the items in a human state, and the actions to approve or check."""
+    queries = [
+        select(EmployeeAction.project_id, func.count())
+        .where(EmployeeAction.status.in_((approvals.PENDING, approvals.UNKNOWN)))
+        .group_by(EmployeeAction.project_id)
+    ]
+    human = engine.states_where(lambda st: bool(st.human))
+    if human is not None:
+        queries.append(select(WorkItem.project_id, func.count()).where(human).group_by(WorkItem.project_id))
+    counts: dict[str, int] = {}
+    for query in queries:
+        for project_id, n in await s.execute(query):
+            counts[project_id] = counts.get(project_id, 0) + n
+    return counts
 
 
 @router.patch("/projects/{slug}")

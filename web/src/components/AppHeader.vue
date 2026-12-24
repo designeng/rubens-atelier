@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { boardHash, useBoardStore } from "../composables/useBoard";
 import { overBudget, spendText } from "../format";
 import { loadTheme, saveTheme, THEMES, type Theme } from "../theme";
@@ -17,7 +17,17 @@ const needsGithub = computed(() => b.github.value.configured && !liveInstallatio
 const githubHint = computed(() =>
   !b.github.value.configured ? "not configured" : liveInstallations.value.map((i) => i.account).join(", ") || "not connected",
 );
+// The story panel starts under the header, whose height depends on the screen and what it shows.
+const bar = ref<HTMLElement>();
+let sizes: ResizeObserver | undefined;
+onMounted(() => {
+  sizes = new ResizeObserver(() => document.documentElement.style.setProperty("--header-bottom", `${bar.value!.offsetHeight}px`));
+  sizes.observe(bar.value!);
+});
+onUnmounted(() => sizes?.disconnect());
+
 const current = computed(() => b.projects.value.find((p) => p.slug === b.slug.value));
+const waiting = computed(() => b.projects.value.reduce((n, p) => n + (p.waiting ?? 0), 0));
 const projectMoney = computed(() => (current.value ? spendText(current.value.spent_usd, current.value.budget_usd) : null));
 
 const sc = computed(() => b.scheduler.value);
@@ -76,7 +86,7 @@ async function importIssues() {
 </script>
 
 <template>
-  <header class="topbar">
+  <header ref="bar" class="topbar">
     <h1 class="brand">Rubens Atelier</h1>
 
     <Popover v-if="b.projects.value.length" class="project" label="Switch project" menu button-class="btn ghost project-btn">
@@ -89,6 +99,7 @@ async function importIssues() {
           title="Spent on agent runs / project budget"
           >{{ projectMoney }}</span
         >
+        <span v-if="waiting" class="chip warn waiting" :title="`${waiting} waiting for you across all projects`">{{ waiting }}</span>
         <Icon name="chevronDown" :size="14" />
       </template>
       <div class="menu-label">Projects</div>
@@ -103,6 +114,7 @@ async function importIssues() {
       >
         <Icon :name="p.slug === b.slug.value ? 'check' : 'folder'" />
         {{ p.slug }}
+        <span v-if="p.waiting" class="chip warn">{{ p.waiting }} waiting</span>
         <span class="hint">{{ p.repo ?? "no repository" }}</span>
       </button>
       <div class="menu-sep" role="separator"></div>
@@ -428,6 +440,12 @@ kbd {
   text-align: center;
   font-size: var(--fs-xs);
 }
+/* Above the story panel, so that menus opening from here aren't covered by it. */
+@media (min-width: 768px) {
+  .topbar {
+    z-index: 36;
+  }
+}
 @media (max-width: 1023px) {
   .wide-only,
   .project-money {
@@ -469,6 +487,15 @@ kbd {
     order: 3;
     flex: 1;
     min-width: 0;
+  }
+  /* A badge on the corner: in the row it would squeeze the name to a letter. */
+  :deep(.project-btn) {
+    position: relative;
+  }
+  .waiting {
+    position: absolute;
+    top: -6px;
+    right: -4px;
   }
   :deep(.project-btn) {
     max-width: 100%;

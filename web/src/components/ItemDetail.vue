@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { ActionOut, ArtifactOut, RequestOut } from "../api/types";
-import { boardHash, useBoardStore, type ItemTab } from "../composables/useBoard";
+import { boardHash, itemHash, useBoardStore, type ItemTab } from "../composables/useBoard";
 import { draftKey, drafts } from "../drafts";
 import { unsettledActions } from "../employees";
-import { canCancel, canDelete, rerunReasons } from "../format";
+import { blockerRef, blockerTitles, canCancel, canDelete, rerunReasons } from "../format";
 import { urgencyLabel } from "../urgency";
 import ItemArtifacts from "./item/ItemArtifacts.vue";
 import ItemDecision from "./item/ItemDecision.vue";
@@ -180,7 +180,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
           type="button"
           class="btn primary"
           :disabled="it.blocked.length > 0 || busy"
-          :title="it.blocked.length ? `Blocked by ${it.blocked.join(', ')}` : 'Start the workflow now'"
+          :title="it.blocked.length ? `Blocked by ${blockerTitles(it.blocked)}` : 'Start the workflow now'"
           @click="run(() => b.startItem(it!.id))"
         >
           <Icon name="play" /> Start
@@ -235,7 +235,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
         <a v-if="it.pr_url" :href="it.pr_url" target="_blank" rel="noopener" class="pr-link">
           <Icon name="pr" :size="13" /> Pull request <Icon name="external" :size="12" />
         </a>
-        <span v-if="it.blocked.length" class="chip">Blocked by {{ it.blocked.join(", ") }}</span>
+        <span v-if="it.blocked.length">
+          Blocked by
+          <template v-for="blocker in it.blocked.map(blockerRef)" :key="blocker.title">
+            <a v-if="blocker.id" class="item-link chip" :href="itemHash(blocker.id, 'overview', b.slug.value)">{{ blocker.title }}</a>
+            <span v-else class="chip">{{ blocker.title }}</span>
+          </template>
+        </span>
         <span v-if="it.ready" class="chip ok">Ready to start · blockers done</span>
       </div>
       <div class="tabs d-tabs" role="tablist" aria-label="Story sections" @keydown="onTabKey">
@@ -432,6 +438,12 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.55;
+}
+@media (min-width: 768px) {
+  .scrim,
+  .drawer {
+    top: var(--header-bottom, var(--header-h));
+  }
 }
 @media (max-width: 767px) {
   .drawer,

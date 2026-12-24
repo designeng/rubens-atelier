@@ -26,6 +26,13 @@ const telegramDialog = ref<InstanceType<typeof TelegramDialog>>();
 const projectDialog = ref<InstanceType<typeof NewProjectDialog>>();
 const itemDialog = ref<InstanceType<typeof NewItemDialog>>();
 const tokenDialog = ref<InstanceType<typeof TokenDialog>>();
+const boardColumns = ref<InstanceType<typeof BoardColumns>>();
+// First in the tab order: a long backlog otherwise stands between the keyboard and what needs you.
+const SKIPS = [
+  { col: "needs_human", name: "Needs you" },
+  { col: "working", name: "In progress" },
+  { col: "backlog", name: "Backlog" },
+] as const;
 
 // The tab names the open story, so browser history and tabs are told apart.
 watchEffect(() => {
@@ -45,6 +52,11 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
 </script>
 
 <template>
+  <nav v-if="b.view.value === 'tasks' && b.board.value" class="skips" aria-label="Skip to a column">
+    <button v-for="s in SKIPS" :key="s.col" type="button" class="btn sm skip" @click="boardColumns?.focusColumn(s.col)">
+      Skip to {{ s.name }}
+    </button>
+  </nav>
   <AppHeader
     @settings="settingsDialog?.open()"
     @memory="memoryDialog?.open()"
@@ -65,7 +77,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <button type="button" class="btn sm" @click="b.togglePause()">Resume queue</button>
   </div>
   <EmployeesView v-if="b.view.value !== 'tasks' && b.slug.value && !b.unauthorized.value" :key="b.slug.value" @new-item="itemDialog?.open('', $event)" />
-  <BoardColumns v-else @new-project="projectDialog?.open()" @new-item="itemDialog?.open()" @token="tokenDialog?.open()" />
+  <BoardColumns v-else ref="boardColumns" @new-project="projectDialog?.open()" @new-item="itemDialog?.open()" @token="tokenDialog?.open()" />
   <ItemDetail />
   <SettingsDialog ref="settingsDialog" />
   <MemoryDialog ref="memoryDialog" />
@@ -79,6 +91,17 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
 </template>
 
 <style scoped>
+/* Out of sight until the keyboard reaches them. */
+.skip {
+  position: fixed;
+  top: var(--s2);
+  left: var(--s2);
+  z-index: 60;
+  translate: 0 -200%;
+}
+.skip:focus-visible {
+  translate: 0;
+}
 .banner {
   display: flex;
   flex-wrap: wrap;

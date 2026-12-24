@@ -66,6 +66,13 @@ export function repoFromInput(text: string): string {
   return found ? `${found[1]}/${found[2]}` : text.trim();
 }
 
+/** The API names an unfinished blocker "Title (id)", or by the id alone if it is gone. */
+export function blockerRef(text: string): { id: string | null; title: string } {
+  const found = /^(.*) \(([0-9a-f]{32})\)$/s.exec(text);
+  return found ? { id: found[2], title: found[1] } : { id: null, title: text };
+}
+export const blockerTitles = (blocked: string[]): string => blocked.map((b) => blockerRef(b).title).join(", ");
+
 // What a person may do with a story, by the column it is in; the server enforces the same.
 export const canCancel = (col: Column): boolean => col === "backlog" || col === "working" || col === "needs_human";
 export const canDelete = (col: Column): boolean => col === "backlog" || col === "failed";

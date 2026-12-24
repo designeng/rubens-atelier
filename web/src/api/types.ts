@@ -26,6 +26,7 @@ export interface ProjectPatch {
 }
 
 export interface ProjectOut {
+  waiting?: number;
   warning?: string | null;
   id: string;
   slug: string;
