@@ -42,7 +42,6 @@ from . import Button, Incoming, Messenger, MessengerError, Press, SendError
 log = logging.getLogger(__name__)
 
 INVITE_TTL = 24 * 3600
-BOT_KEY = "harness:chat:bot"  # url prefix of invites, set by the running bot
 MAX_ATTEMPTS = 3  # turns that died with their process before the message is given up
 HISTORY_MESSAGES = 30  # a new session reads this much of the conversation so far
 HISTORY_LIMIT = 12_000  # characters
@@ -60,6 +59,7 @@ TEXTS = {
         "new_topic": "New topic. I no longer take what we discussed before into account.",
         "text_only": "I can only read text so far.",
         "inactive": "I'm not taking tasks at the moment. Please ask a colleague.",
+        "chat_off": "Talking to this employee here is turned off.",
         "budget": "The project's budget is used up, so I can't answer. Please ask a colleague.",
         "later": "I can't answer right now: the limit is reached or agents are paused. Please write again later.",
         "failed": "I couldn't finish the answer. Please try again or put it differently.",
@@ -81,6 +81,7 @@ TEXTS = {
         "new_topic": "Новая тема. То, что мы обсуждали раньше, я больше не учитываю.",
         "text_only": "Пока я понимаю только текст.",
         "inactive": "Сейчас я не беру задачи. Обратитесь, пожалуйста, к коллегам.",
+        "chat_off": "Общение с этим сотрудником здесь отключено.",
         "budget": "Бюджет проекта исчерпан, поэтому ответить не получится. Обратитесь, пожалуйста, к коллегам.",
         "later": "Сейчас не могу ответить: исчерпан лимит или работа агентов приостановлена. Напишите позже.",
         "failed": "Не получилось подготовить ответ. Попробуйте ещё раз или сформулируйте иначе.",
@@ -221,7 +222,7 @@ class ChatService:
                     Contact.external.is_(False),
                 )
             )
-        if contact is None:
+        if contact is None or not await self._chat_on(action_id):
             log.warning("chat: %s may not decide action %s", press.sender_id, action_id)
             await self.messenger.acknowledge(press, say(press.language, "not_yours"), close=False)
             return
@@ -242,6 +243,12 @@ class ChatService:
             self._execute(action_id)
         self.outgoing.set()  # the outcome, if there is one already
         await self.messenger.acknowledge(press, say(press.language, key), close=True)
+
+    async def _chat_on(self, action_id: str) -> bool:
+        async with self.db.session() as s:
+            action = await s.get_one(EmployeeAction, action_id)
+            employee = await s.get_one(Employee, action.employee_id)
+        return self.messenger.name in employee.chat_channels
 
     def _execute(self, action_id: str) -> None:
         async def run() -> None:
@@ -277,7 +284,7 @@ class ChatService:
         employee_id = await self.store.r.getdel(_invite_key(code)) if code else None
         async with self.db.session() as s:
             employee = await s.get(Employee, employee_id) if employee_id else None
-            if employee is None or not employee.active:
+            if employee is None or not employee.active or self.messenger.name not in employee.chat_channels:
                 current = await self._conversation(s, msg)
                 if current is None:
                     await self._say(msg, "need_invite")
@@ -379,6 +386,8 @@ class ChatService:
             refusal = "failed"
         elif not employee.active:
             refusal = "inactive"
+        elif self.messenger.name not in employee.chat_channels:
+            refusal = "chat_off"
         elif left is not None and (left <= 0 or not reports_cost(model)):
             refusal = "budget"
         elif (await self.scheduler.capacity())[0] <= 0:

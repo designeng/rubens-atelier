@@ -18,7 +18,7 @@ const TABS: { key: EmployeesView; label: string }[] = [
 const emit = defineEmits<{ "new-item": [employee: string] }>();
 const b = useBoardStore();
 const conversations = ref<ConversationOut[]>([]);
-const options = ref<EmployeeOptions>({ roles: [], connectors: [] });
+const options = ref<EmployeeOptions>({ roles: [], connectors: [], chat_channels: [] });
 const err = ref("");
 const names = computed(() => Object.fromEntries(b.employees.value.map((e) => [e.slug, e.name])));
 const fail = (e: unknown) => (err.value = e instanceof Error ? e.message : String(e));

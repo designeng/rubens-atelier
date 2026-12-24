@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import type { EmployeeOptions, EmployeeOut, MailRules } from "../../api/types";
+import type { ChatChannel, EmployeeOptions, EmployeeOut, MailRules } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
 import { mayPropose, slugOf } from "../../employees";
 import AppDialog from "../ui/AppDialog.vue";
@@ -21,6 +21,10 @@ const instructions = ref("");
 const connectors = ref<string[]>([]);
 const allowed = ref<string[]>([]); // writing tools it may propose
 const model = ref("");
+const channels = ref<ChatChannel[]>([]);
+// Asked again on every opening: a token may have been saved since the screen was opened.
+const bots = ref<EmployeeOptions["chat_channels"]>([]);
+const CHANNEL_NAMES: Record<ChatChannel, string> = { telegram: "Telegram" };
 const noRules = (): MailRules => ({ allowed: [], blocked: [], skip_automated: true, daily_limit: null, signature: "" });
 const mail = ref<MailRules>(noRules());
 
@@ -42,6 +46,9 @@ function open(e: EmployeeOut | null) {
   connectors.value = [...(e?.connectors ?? [])];
   allowed.value = e ? mayPropose(e) : [];
   model.value = e?.model ?? "";
+  channels.value = [...(e?.chat_channels ?? [])];
+  bots.value = props.options.chat_channels;
+  b.api.employeeOptions().then((o) => (bots.value = o.chat_channels)).catch(b.fail);
   mail.value = { ...noRules(), ...e?.settings?.mail };
   dlg.value?.showModal();
   nextTick(() => document.getElementById("eName")?.focus());
@@ -62,6 +69,7 @@ async function save() {
       connectors: connectors.value,
       permissions: Object.fromEntries(writes.value.map((t) => [t, allowed.value.includes(t) ? "approve" : "deny"] as const)),
       model: model.value || null,
+      chat_channels: channels.value,
       // Left out when there is no mailbox to set up: rules saved earlier stay.
       ...(hasMail.value && { settings: { mail: mail.value } }),
     };
@@ -123,6 +131,26 @@ defineExpose({ open });
           <span>{{ t }} <span class="hint">{{ toolHint(t) }}</span></span>
         </label>
       </fieldset>
+      <fieldset>
+        <legend>Chat</legend>
+        <p class="hint">
+          Where invited colleagues can write to it. Through the chat they can use its connectors, and they approve what it
+          proposes there.
+        </p>
+        <template v-for="c in bots" :key="c.name">
+          <label class="check">
+            <input v-model="channels" type="checkbox" :value="c.name" />
+            <span>{{ CHANNEL_NAMES[c.name] }}</span>
+          </label>
+          <p v-if="!c.configured" class="warning" role="status">
+            The bot isn't set up: there is no token. Save one in More → Telegram bot… or set
+            <code>HARNESS_TELEGRAM_TOKEN</code> on the server, then run <code>make chat</code>.
+          </p>
+          <p v-else-if="!c.running" class="warning" role="status">
+            The bot has a token, but the chat process isn't running (<code>make chat</code>): nobody gets answers.
+          </p>
+        </template>
+      </fieldset>
       <MailRulesFields v-if="hasMail" :key="editing?.id ?? ''" :rules="mail" />
     </form>
     <template #footer>
@@ -149,6 +177,10 @@ legend {
 fieldset .check .hint {
   display: block;
   color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.warning {
+  color: var(--warn);
   font-size: var(--fs-sm);
 }
 fieldset .check {

@@ -14,12 +14,13 @@ from .. import stored_secrets, toolbox
 from ..config import settings
 from ..db import Database
 from ..store import TaskStore
-from .service import BOT_KEY, ChatService
+from . import BOT_KEY, LOCK
+from .service import ChatService
 from .telegram import Telegram, TelegramBotSettings, TelegramError
 
 log = logging.getLogger("app.chat")
 
-LOCK, LOCK_TTL = "harness:chat:lock", 30
+LOCK_TTL = 30
 WATCH_SECONDS = 5  # how soon a token saved on the board is picked up
 
 

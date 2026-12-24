@@ -570,6 +570,16 @@ async def test_chat_only_the_person_asked_may_press(chat, mail, db):
     assert (action.status, mail.sent) == ("pending", [])
 
 
+async def test_chat_buttons_stop_working_when_the_channel_is_turned_off(chat, mail, db):
+    await chat.asks()
+    async with db.session() as s:
+        await s.execute(update(Employee).values(chat_channels=[]))
+        await s.commit()
+    assert "can't decide" in (await chat.press("Do it"))[0]
+    (action,) = await chat.all(EmployeeAction)
+    assert (action.status, mail.sent) == ("pending", [])
+
+
 async def test_chat_a_button_with_another_digest_is_refused(chat, mail):
     await chat.asks()
     choice, action_id, _ = chat.messenger.buttons["Do it"].split(":")

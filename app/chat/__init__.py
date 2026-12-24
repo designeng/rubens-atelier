@@ -23,7 +23,11 @@ Unlike notification channels (app/channels/), which only send, a Messenger also 
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
+
+ChatChannel = Literal["telegram"]  # the messengers there are
+BOT_KEY = "harness:chat:bot"  # url prefix of invites, set by the running bot
+LOCK = "harness:chat:lock"  # held by the chat process while it runs
 
 
 @dataclass(frozen=True)

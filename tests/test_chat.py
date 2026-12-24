@@ -7,8 +7,8 @@ import pytest
 from sqlalchemy import select
 
 from app.budget import project_spending
-from app.chat import Button, Incoming, Press, SendError
-from app.chat.service import BOT_KEY, MAX_ATTEMPTS, ChatService, create_invite, split
+from app.chat import BOT_KEY, Button, Incoming, Press, SendError
+from app.chat.service import MAX_ATTEMPTS, ChatService, create_invite, split
 from app.chat.telegram import Telegram, TelegramBotSettings, TelegramError
 from app.config import settings
 from app.db import ChatMessage, Contact, Conversation, Employee, Note, Project
@@ -87,7 +87,7 @@ class Chat:
                 p = Project(slug=project, budget_usd=budget)
                 s.add(p)
                 await s.flush()
-            e = Employee(project_id=p.id, slug=slug, name=slug.title(), role="sales")
+            e = Employee(project_id=p.id, slug=slug, name=slug.title(), role="sales", chat_channels=["telegram"])
             s.add(e)
             await s.commit()
             return e.id
@@ -409,6 +409,26 @@ async def test_telegram_errors_tell_whether_to_try_again_and_hide_the_token(stat
     assert "s3cret" not in f"{e.value} {t.value}"
 
 
+async def test_turning_the_channel_off_cuts_off_those_already_invited(chat):
+    employee_id = await chat.hire()
+    await chat.invite(employee_id)
+    chat.messenger.texts()
+
+    async def channels(value):
+        async with chat.db.session() as s:
+            (await s.get_one(Employee, employee_id)).chat_channels = value
+            await s.commit()
+
+    await channels([])
+    assert await chat.says("how much?") == ["Talking to this employee here is turned off."]
+    await chat.invite(employee_id, sender="8")  # an invite made before it was turned off
+    assert "not valid" in chat.messenger.texts()[0]
+    assert not chat.agent.specs
+
+    await channels(["telegram"])
+    assert await chat.says("and now?") == ["It costs 10 euros."]
+
+
 # API
 
 
@@ -416,6 +436,8 @@ async def test_api_invites_and_shows_and_closes_conversations(client, db, redis)
     client.post("/projects", json={"slug": "office"})
     anna = client.post("/projects/office/employees", json={"slug": "anna", "name": "Anna", "role": "sales"}).json()
     invites = f"/employees/{anna['id']}/invites"
+    assert anna["chat_channels"] == [] and client.post(invites).status_code == 409
+    client.patch(f"/employees/{anna['id']}", json={"chat_channels": ["telegram"]})
     assert client.post(invites).json()["url"] is None  # the bot has never run
     await redis.set(BOT_KEY, "https://t.me/bot?start=")
     invite = client.post(invites).json()

@@ -11,7 +11,8 @@ from .. import approvals
 from ..board_api.deps import Db, Eng, _project
 from ..board_api.schemas import Orm
 from ..db import ChatMessage, Contact, Conversation, Employee, EmployeeAction
-from .service import BOT_KEY, create_invite
+from . import BOT_KEY
+from .service import create_invite
 
 router = APIRouter()
 
@@ -54,6 +55,8 @@ async def invite(employee_id: str, db: Db, engine: Eng) -> InviteOut:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "employee not found")
     if not employee.active:
         raise HTTPException(status.HTTP_409_CONFLICT, "the employee is inactive")
+    if "telegram" not in employee.chat_channels:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Telegram chat is turned off in the employee's settings")
     redis = engine.store.r
     code, expires_at = await create_invite(redis, employee_id)
     prefix = await redis.get(BOT_KEY)

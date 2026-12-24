@@ -197,6 +197,14 @@ async def test_a_schedule_can_answer_in_a_chat(db, store):
     (schedule,) = await chat.all(Schedule)
     assert schedule.last_note == "the chat is closed"
 
+    async with db.session() as s:
+        await s.execute(update(Conversation).values(active=True))
+        await s.execute(update(Employee).values(chat_channels=[]))
+        await s.commit()
+    assert await schedules.tick(engine, at("2026-12-27T09:00")) == []
+    (schedule,) = await chat.all(Schedule)
+    assert schedule.last_note == "chat is turned off for the employee"
+
 
 # API
 
