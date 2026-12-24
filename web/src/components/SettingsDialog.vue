@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useBoardStore } from "../composables/useBoard";
+import { budgetValue } from "../format";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 
@@ -11,7 +12,7 @@ const verify = ref("");
 const autoMerge = ref(false);
 const mergeWithoutCi = ref(false);
 const scopeCheck = ref(true);
-const budget = ref("");
+const budget = ref<string | number>("");
 const err = ref("");
 const busy = ref(false);
 
@@ -43,7 +44,7 @@ async function save() {
       auto_merge: autoMerge.value,
       merge_without_ci: mergeWithoutCi.value,
       scope_check: scopeCheck.value,
-      budget_usd: budget.value.trim() === "" ? null : Number(budget.value),
+      budget_usd: budgetValue(budget.value),
     });
     dlg.value?.close();
   } catch (e) {

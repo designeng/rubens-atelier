@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
+import type { EmployeeOut } from "../api/types";
 import { useBoardStore } from "../composables/useBoard";
 import { DEFAULT_URGENCY, URGENCY_LEVELS } from "../urgency";
+import { budgetValue } from "../format";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 
@@ -10,9 +12,12 @@ const b = useBoardStore();
 const dlg = ref<InstanceType<typeof AppDialog>>();
 const title = ref("");
 const body = ref("");
-const budget = ref("");
+const budget = ref<string | number>("");
 const urgency = ref(DEFAULT_URGENCY);
 const model = ref("");
+const employees = ref<EmployeeOut[]>([]);
+const employee = ref(""); // slug; "" = the coding agents
+const hasRepo = computed(() => !!b.projects.value.find((p) => p.slug === b.slug.value)?.repo);
 const err = ref("");
 const busy = ref(false);
 const busyStart = ref(true);
@@ -24,6 +29,17 @@ function open(initialTitle = "") {
   urgency.value = DEFAULT_URGENCY;
   model.value = "";
   err.value = "";
+  employee.value = "";
+  employees.value = [];
+  const slug = b.slug.value;
+  b.api
+    .listEmployees(slug)
+    .then((list) => {
+      if (b.slug.value !== slug) return;
+      employees.value = list.filter((e) => e.active);
+      if (!hasRepo.value) employee.value = employees.value[0]?.slug ?? "";
+    })
+    .catch(b.fail);
   dlg.value?.showModal();
   nextTick(() => document.getElementById("iTitle")?.focus());
 }
@@ -35,15 +51,20 @@ async function create(start: boolean) {
     document.getElementById("iTitle")?.focus();
     return;
   }
+  if (!hasRepo.value && !employee.value) {
+    err.value = "This project has no repository: add a virtual employee first";
+    return;
+  }
   busy.value = true;
   busyStart.value = start;
   try {
     await b.createItem({
       title: t,
       body: body.value,
-      budget_usd: budget.value.trim() === "" ? null : Number(budget.value),
+      budget_usd: budgetValue(budget.value),
       priority: urgency.value,
       model: model.value || null,
+      employee: employee.value || null,
       start,
     });
     dlg.value?.close();
@@ -66,6 +87,12 @@ defineExpose({ open });
       </Field>
       <Field label="Description" for="iBody" hint="What to build and how to tell it is done (acceptance criteria).">
         <textarea id="iBody" v-model="body" rows="8" aria-describedby="iBody-hint"></textarea>
+      </Field>
+      <Field v-if="employees.length" label="Who does it" for="iEmployee">
+        <select id="iEmployee" v-model="employee">
+          <option v-if="hasRepo" value="">Coding agents</option>
+          <option v-for="e in employees" :key="e.id" :value="e.slug">{{ e.name }} ({{ e.role }})</option>
+        </select>
       </Field>
       <div class="field-row">
         <Field label="Urgency" for="iUrgency" hint="More urgent work is picked up first.">

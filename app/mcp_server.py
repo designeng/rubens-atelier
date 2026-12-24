@@ -225,7 +225,8 @@ async def list_actions(
     exact arguments. `pending` ones wait for a person (approve_action, reject_action), `unknown` ones for
     somebody to check whether they were done (resolve_action). None: the whole journal."""
     params = {k: v for k, v in {"status": status, "item_id": item_id, "limit": limit}.items() if v is not None}
-    return await _call("GET", f"/projects/{project}/actions", params=params)
+    actions = await _call("GET", f"/projects/{project}/actions", params=params)
+    return [{k: v for k, v in a.items() if k != "shown"} for a in actions]  # `args` once more, for the board
 
 
 @mcp.tool(annotations=DESTRUCTIVE)
@@ -252,6 +253,48 @@ async def resolve_action(
     return await _call("POST", f"/actions/{action_id}/resolve", json=body)
 
 
+@mcp.tool(annotations=READ)
+async def list_schedules(project: str) -> list[dict]:
+    """Regular work and reminders of the project's virtual employees. `last_note` says why the last run
+    was skipped."""
+    return await _call("GET", f"/projects/{project}/schedules")
+
+
+@mcp.tool(annotations=WRITE)
+async def create_schedule(
+    project: str,
+    employee: str,
+    title: str,
+    body: str = "",
+    time: str | None = None,
+    weekdays: list[int] = [0, 1, 2, 3, 4, 5, 6],
+    at: str | None = None,
+    timezone: str = "UTC",
+    conversation_id: str | None = None,
+    budget_usd: float = 1.0,
+) -> dict:
+    """Give an employee (slug) work without being asked each time: at `time` (HH:MM) on `weekdays` (0 is
+    Monday) in `timezone` (an IANA name: ask the user if unsure), or once, `at` an ISO 8601 moment with
+    an offset. Each run is a task on the board, or with `conversation_id` an answer in that chat. `budget_usd`
+    caps one run."""
+    body_ = {"employee": employee, "title": title, "body": body, "time": time, "weekdays": weekdays, "at": at,
+             "timezone": timezone, "conversation_id": conversation_id, "budget_usd": budget_usd}
+    return await _call("POST", f"/projects/{project}/schedules", json=body_)
+
+
+@mcp.tool(annotations=WRITE)
+async def pause_schedule(schedule_id: str, active: bool = False) -> dict:
+    """Pause a schedule, or with `active=True` resume it. Runs missed meanwhile are not made up for."""
+    return await _call("PATCH", f"/schedules/{schedule_id}", json={"active": active})
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def delete_schedule(schedule_id: str) -> str:
+    """Delete a schedule. The tasks and messages it has made stay."""
+    await _call("DELETE", f"/schedules/{schedule_id}")
+    return f"deleted {schedule_id}"
+
+
 # Board and stories
 
 
@@ -264,7 +307,8 @@ def _card(item: dict) -> dict:
 async def get_board(project: str, done_limit: int = 20) -> dict:
     """The project's stories by column: backlog, working, needs_human, done, failed. `done` holds
     only the `done_limit` most recent ones; `done_total` says how many there are. `proposed_notes`
-    counts notes agents proposed for the project's memory that wait for a person (list_notes).
+    counts notes agents proposed for the project's memory that wait for a person (list_notes),
+    `pending_actions` what employees proposed to do and a person has to approve or check (list_actions).
     `events_cursor` is the `after` to pass to wait_for to hear of everything that happens next."""
     r = await _request("GET", f"/projects/{project}/board", params={"done_limit": done_limit})
     board = {column: [_card(i) for i in items] for column, items in r.json().items()}
@@ -272,6 +316,7 @@ async def get_board(project: str, done_limit: int = 20) -> dict:
         **board,
         "done_total": int(r.headers.get("X-Done-Total", len(board.get("done", [])))),
         "proposed_notes": int(r.headers.get("X-Proposed-Notes", 0)),
+        "pending_actions": int(r.headers.get("X-Pending-Actions", 0)),
         "events_cursor": int(r.headers.get("X-Events-Cursor", 0)),
     }
 

@@ -10,6 +10,7 @@ const b = useBoardStore();
 const dlg = ref<InstanceType<typeof AppDialog>>();
 const slug = ref("");
 const installation = ref(""); // installation id, "" for the server token
+const noRepo = ref(false); // only virtual employees work here
 const repo = ref("");
 const verify = ref("");
 const repos = ref<Repository[]>([]);
@@ -50,18 +51,22 @@ function reload() {
 async function create() {
   const s = slug.value.trim();
   const r = repo.value.trim();
-  if (!s || !r) {
-    err.value = "Slug and repository are required";
+  if (!s || (!r && !noRepo.value)) {
+    err.value = noRepo.value ? "Slug is required" : "Slug and repository are required";
     return;
   }
   busy.value = true;
   try {
-    await b.createProject({
-      slug: s,
-      repo: r,
-      verify_command: verify.value.trim() || null,
-      installation_id: Number(installation.value) || null,
-    });
+    await b.createProject(
+      noRepo.value
+        ? { slug: s }
+        : {
+            slug: s,
+            repo: r,
+            verify_command: verify.value.trim() || null,
+            installation_id: Number(installation.value) || null,
+          },
+    );
     dlg.value?.close();
     slug.value = repo.value = verify.value = "";
   } catch (e) {
@@ -80,6 +85,11 @@ defineExpose({ open });
       <Field label="Slug" for="pSlug" hint="Lowercase letters, digits and dashes.">
         <input id="pSlug" v-model="slug" pattern="[a-z0-9-]+" autocomplete="off" aria-describedby="pSlug-hint" />
       </Field>
+      <label class="check">
+        <input v-model="noRepo" type="checkbox" />
+        <span>No repository: only virtual employees work here</span>
+      </label>
+      <template v-if="!noRepo">
       <Field label="GitHub access" for="pInst">
         <select id="pInst" v-model="installation" @change="loadRepos().catch(b.fail)">
           <option v-for="i in live" :key="i.id" :value="String(i.id)">
@@ -105,6 +115,7 @@ defineExpose({ open });
       <Field label="Verify command" for="pVerify" hint="Optional, e.g. make test. The harness runs it before review.">
         <input id="pVerify" v-model="verify" class="mono" aria-describedby="pVerify-hint" />
       </Field>
+      </template>
     </form>
     <template #footer>
       <span class="err" role="alert">{{ err }}</span>

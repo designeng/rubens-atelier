@@ -254,3 +254,14 @@ def test_http_transport_needs_the_token(client, monkeypatch):
     called = _rpc(client, "tools/call", {"name": "list_projects", "arguments": {}}, id=2,
                   headers={**MCP_HEADERS, "Authorization": "Bearer s3cret"}).json()["result"]
     assert not called.get("isError"), called  # its own calls to the API carry the token too
+
+
+async def test_schedules_of_an_employee(tools, client):
+    await tools("create_project", slug="office")
+    client.post("/projects/office/employees", json={"slug": "anna", "name": "Anna", "role": "support"})
+    made = await tools("create_schedule", project="office", employee="anna", title="Digest", time="09:00")
+    assert [s["id"] for s in await tools("list_schedules", project="office")] == [made["id"]]
+    assert (await tools("pause_schedule", schedule_id=made["id"]))["next_run_at"] is None
+    assert (await tools("pause_schedule", schedule_id=made["id"], active=True))["next_run_at"]
+    assert await tools("delete_schedule", schedule_id=made["id"]) == f"deleted {made['id']}"
+    assert (await tools("get_board", project="office"))["pending_actions"] == 0

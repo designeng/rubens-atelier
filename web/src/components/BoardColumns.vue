@@ -116,7 +116,7 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
     <div v-else-if="b.loaded.value && !b.slug.value" class="empty">
       <Icon name="folder" :size="28" />
       <h2>No project yet</h2>
-      <p>A project ties the board to a GitHub repository. Agents work on its issues and open PRs there.</p>
+      <p>A project ties the board to a GitHub repository, where agents work on issues and open PRs. Without a repository it is for virtual employees.</p>
       <button type="button" class="btn primary" @click="emit('new-project')"><Icon name="plus" /> New project</button>
     </div>
     <template v-else>

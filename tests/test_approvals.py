@@ -613,6 +613,23 @@ async def test_api_approves_what_was_seen(client, db, mail):
     assert client.get("/actions/nope").status_code == client.post("/actions/nope/reject", json={}).status_code == 404
 
 
+async def test_the_board_counts_and_shows_what_waits(client, db, mail):
+    _, action = await _api_action(client, db)
+    assert action["shown"] == [["to", "bob@example.com"], ["body", "Dear Bob"]]
+    assert approvals.shown({"to": "a\u202eb", "n": 5}) == [("to", "a\\u202eb"), ("n", "5")]
+
+    def waiting() -> str:
+        return client.get("/projects/office/board").headers["x-pending-actions"]
+
+    assert waiting() == "1"
+    async with db.session() as s:
+        await s.execute(update(EmployeeAction).values(status="unknown"))
+        await s.commit()
+    assert waiting() == "1"  # somebody has to check it
+    client.post(f"/actions/{action['id']}/resolve", json={"outcome": "failed"})
+    assert waiting() == "0"
+
+
 async def test_mcp_server_decides_too(client, db, mail, monkeypatch):
     import httpx
 
@@ -623,7 +640,7 @@ async def test_mcp_server_decides_too(client, db, mail, monkeypatch):
     monkeypatch.setattr(mcp_server, "base_url", "http://localhost")
     _, action = await _api_action(client, db)
     (listed,) = await mcp_server.list_actions("office")
-    assert listed["args"] == LETTER
+    assert listed["args"] == LETTER and "shown" not in listed
     with pytest.raises(mcp_server.ToolError, match="409"):
         await mcp_server.approve_action(action["id"], "0" * 64)
     approved = await mcp_server.approve_action(action["id"], listed["digest"], by="Ann")

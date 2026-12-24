@@ -12,6 +12,7 @@
 | `harness.reap_orphans` | beat, каждые `max(lease_ttl_seconds, 30)` с | Помечает `failed` (`worker_lost`) задачи в статусе `running`, у которых истёк lease (воркер убит, OOM, потерян хост). |
 | `harness.run_employee_action` | API, когда человек подтвердил действие; `harness.sweep_actions` | Выполняет одно [действие виртуального сотрудника](employees.ru.md#действия-с-подтверждением). Повторная доставка ничего не выполняет: действие уже не в статусе `approved`. |
 | `harness.sweep_actions` | beat, каждые 15 с | Помечает просроченные действия `expired`, прерванные посреди выполнения — `unknown`, а подтверждённые, но никем не начатые снова ставит в очередь. |
+| `harness.run_schedules` | beat, каждые 15 с | Даёт виртуальным сотрудникам работу, срок которой наступил по [расписанию](employees.ru.md#расписание): заводит задачу или пишет в чат. Один запуск не выполняется дважды. |
 | `harness.poll_checks` | beat (`checks_poll_seconds`; при включённых вебхуках — `checks_fallback_poll_seconds`); GitHub-вебхук — с `item_ids` | Проверяет items в check-состояниях (CI, PR и т. п.) и в human-состояниях с `watch`. Выдаёт вердикт, когда исход известен, иначе спросит на следующем проходе. С вебхуками beat остаётся запасным вариантом на случай потерянных доставок и для вердиктов по времени (`no_checks`, `timeout`). |
 | `harness.poll_issues` | beat, каждые `issue_poll_seconds`, только если задан `issue_repos` | Берёт открытые GitHub issues с меткой `issue_label` в `issue_repos`, создаёт для каждого задачу и сразу меняет метку, чтобы следующий опрос его не подхватил. |
 | `harness.cleanup_workspace` | после мерджа истории | Удаляет workspace одной истории, если она смерджена и всё ещё в успешном состоянии. Возвращает `True`, если удалил. |
@@ -24,6 +25,7 @@
 |---|---|
 | `harness.dispatch` | 15 с |
 | `harness.sweep_actions` | 15 с |
+| `harness.run_schedules` | 15 с |
 | `harness.reconcile` | 60 с |
 | `harness.reap_orphans` | `max(lease_ttl_seconds, 30)` с |
 | `harness.poll_checks` | `checks_poll_seconds` (с вебхуками — `checks_fallback_poll_seconds`) |

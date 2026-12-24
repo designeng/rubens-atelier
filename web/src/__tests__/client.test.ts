@@ -155,11 +155,11 @@ describe("createClient", () => {
       () =>
         new Response(JSON.stringify(empty), {
           status: 200,
-          headers: { "x-done-total": "123", "x-proposed-notes": "2" },
+          headers: { "x-done-total": "123", "x-proposed-notes": "2", "x-pending-actions": "3" },
         }),
     );
     const api = createClient(() => "t", f.impl);
-    expect(await api.getBoard("app", 50)).toEqual({ board: empty, doneTotal: 123, proposedNotes: 2 });
+    expect(await api.getBoard("app", 50)).toEqual({ board: empty, doneTotal: 123, proposedNotes: 2, pendingActions: 3 });
     expect(f.calls[0].url).toBe("/projects/app/board?done_limit=50");
   });
 

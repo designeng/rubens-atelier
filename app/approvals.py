@@ -502,9 +502,7 @@ def describe(args: dict[str, Any]) -> list[str]:
     """The arguments for a person to check, all of them. A value of several lines is set off with
     a bar, so that a line of a letter can't pass for another argument."""
     lines = []
-    for key, value in args.items():
-        key = visible(key).replace("\n", "\\n")
-        text = visible(value if isinstance(value, str) and value else json.dumps(value, ensure_ascii=False))
+    for key, text in shown(args):
         if "\n" not in text and len(text) <= WRAP:
             lines.append(f"{key}: {text}")
             continue
@@ -513,6 +511,17 @@ def describe(args: dict[str, Any]) -> list[str]:
             lines.append(f"│ {line[:WRAP]}")
             lines += [f"┆ {line[i : i + WRAP]}" for i in range(WRAP, len(line), WRAP)]  # the same line, continued
     return lines
+
+
+def shown(args: dict[str, Any]) -> list[tuple[str, str]]:
+    """Names and values as a person may read them."""
+    return [
+        (
+            visible(key).replace("\n", "\\n"),
+            visible(value if isinstance(value, str) and value else json.dumps(value, ensure_ascii=False)),
+        )
+        for key, value in args.items()
+    ]
 
 
 def visible(text: str) -> str:

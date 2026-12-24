@@ -1,18 +1,27 @@
 import type {
+  ActionOut,
+  ActionStatus,
   Board,
+  ConversationOut,
   CopyNotesResult,
+  EmployeeIn,
+  EmployeeOptions,
+  EmployeeOut,
+  EmployeePatch,
   ExecResult,
   ExecStart,
   GithubApp,
   GitSnapshot,
   Health,
   ImportResult,
+  InviteOut,
   ItemDetail,
   ItemIn,
   ItemOut,
   ProjectIn,
   ProjectOut,
   ItemPatch,
+  MessageOut,
   Models,
   NoteIn,
   NoteOut,
@@ -22,6 +31,8 @@ import type {
   PruneIn,
   PruneResult,
   Repository,
+  ScheduleIn,
+  ScheduleOut,
   SchedulerLimits,
   SchedulerStatus,
   TaskEvent,
@@ -131,17 +142,20 @@ export function createClient(
     updateProject: (slug: string, patch: ProjectPatch) => api<ProjectOut>(`/projects/${seg(slug)}`, "PATCH", patch),
     // The done column holds the `doneLimit` newest items; `doneTotal` is how many there are in all.
     // `proposedNotes`: notes agents proposed for the project's memory that wait for a person.
+    // `pendingActions`: what virtual employees proposed to do that a person has to approve or check.
     getBoard: async (
       slug: string,
       doneLimit: number,
-    ): Promise<{ board: Board; doneTotal: number; proposedNotes: number }> => {
+    ): Promise<{ board: Board; doneTotal: number; proposedNotes: number; pendingActions: number }> => {
       let doneTotal = 0;
       let proposedNotes = 0;
+      let pendingActions = 0;
       const board = await api<Board>(`/projects/${seg(slug)}/board?done_limit=${doneLimit}`, "GET", undefined, (h) => {
         doneTotal = Number(h.get("x-done-total") ?? 0);
         proposedNotes = Number(h.get("x-proposed-notes") ?? 0);
+        pendingActions = Number(h.get("x-pending-actions") ?? 0);
       });
-      return { board, doneTotal, proposedNotes };
+      return { board, doneTotal, proposedNotes, pendingActions };
     },
     createItem: (slug: string, item: ItemIn) => api<ItemOut>(`/projects/${seg(slug)}/items`, "POST", item),
     importIssues: (slug: string) => api<ImportResult>(`/projects/${seg(slug)}/import-issues`, "POST"),
@@ -163,6 +177,31 @@ export function createClient(
     },
     importNotes: (slug: string, file: NotesFile) =>
       api<CopyNotesResult>(`/projects/${seg(slug)}/notes/import`, "POST", file),
+    employeeOptions: () => api<EmployeeOptions>("/employees/options"),
+    listEmployees: (slug: string) => api<EmployeeOut[]>(`/projects/${seg(slug)}/employees`),
+    createEmployee: (slug: string, e: EmployeeIn) => api<EmployeeOut>(`/projects/${seg(slug)}/employees`, "POST", e),
+    updateEmployee: (id: string, patch: EmployeePatch) => api<EmployeeOut>(`/employees/${seg(id)}`, "PATCH", patch),
+    invite: (employeeId: string) => api<InviteOut>(`/employees/${seg(employeeId)}/invites`, "POST"),
+    // The journal of employees' actions, newest first; `before` pages back.
+    listActions: (slug: string, f: { status?: ActionStatus; before?: string; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      for (const [k, v] of Object.entries(f)) if (v !== undefined) q.set(k, String(v));
+      return api<ActionOut[]>(`/projects/${seg(slug)}/actions${q.size ? `?${q}` : ""}`);
+    },
+    approveAction: (id: string, digest: string, by: string) =>
+      api<ActionOut>(`/actions/${seg(id)}/approve`, "POST", { digest, by }),
+    rejectAction: (id: string, comment: string, by: string) =>
+      api<ActionOut>(`/actions/${seg(id)}/reject`, "POST", { comment, by }),
+    resolveAction: (id: string, outcome: "done" | "failed", comment: string, by: string) =>
+      api<ActionOut>(`/actions/${seg(id)}/resolve`, "POST", { outcome, comment, by }),
+    listConversations: (slug: string) => api<ConversationOut[]>(`/projects/${seg(slug)}/conversations`),
+    listMessages: (id: string, before?: number) =>
+      api<MessageOut[]>(`/conversations/${seg(id)}/messages${before === undefined ? "" : `?before=${before}`}`),
+    closeConversation: (id: string) => api<void>(`/conversations/${seg(id)}/close`, "POST"),
+    listSchedules: (slug: string) => api<ScheduleOut[]>(`/projects/${seg(slug)}/schedules`),
+    createSchedule: (slug: string, s: ScheduleIn) => api<ScheduleOut>(`/projects/${seg(slug)}/schedules`, "POST", s),
+    setScheduleActive: (id: string, active: boolean) => api<ScheduleOut>(`/schedules/${seg(id)}`, "PATCH", { active }),
+    deleteSchedule: (id: string) => api<void>(`/schedules/${seg(id)}`, "DELETE"),
     getItem: (id: string) => api<ItemDetail>(`/items/${seg(id)}`),
     updateItem: (id: string, patch: ItemPatch) => api<ItemOut>(`/items/${seg(id)}`, "PATCH", patch),
     getItemGit: (id: string, diff = false) => api<GitSnapshot>(`/items/${seg(id)}/git${diff ? "?diff=true" : ""}`),
@@ -204,15 +243,16 @@ export function createClient(
 export type Client = ReturnType<typeof createClient>;
 
 // localStorage can throw (private mode, disabled storage): the board then just forgets.
+type StorageKey = "token" | "project" | "theme" | "name";
 export const storage = {
-  get: (key: "token" | "project" | "theme"): string => {
+  get: (key: StorageKey): string => {
     try {
       return localStorage.getItem(key) || "";
     } catch {
       return "";
     }
   },
-  set: (key: "token" | "project" | "theme", value: string): void => {
+  set: (key: StorageKey, value: string): void => {
     try {
       localStorage.setItem(key, value);
     } catch {
