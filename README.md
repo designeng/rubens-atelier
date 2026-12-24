@@ -270,7 +270,34 @@ The factory can tell another system (a chat bot, an automation, another agent) w
 - **Signature.** Requests follow [Standard Webhooks](https://www.standardwebhooks.com) (`webhook-id`, `webhook-timestamp`, `webhook-signature`), so its libraries verify them with the same secret.
 - **Delivery.** At least once, usually within 10 seconds. An event is stored in the same transaction as the state change, so a crash doesn't lose it. Anything but a 2xx within 10 seconds is retried 7 times over about 22 hours. The worker logs each failure, and `webhook_deliveries` in Postgres keeps the outcome for 7 days.
 - **Repeats and order.** The same event can arrive twice (same `webhook-id`), and events can arrive out of order: compare `item.version`, which grows with every state change.
-- **Scope.** One URL for all projects. Only board items are reported, not runs started with `/tasks` or `/issues/run`. The body is this JSON, so a Slack or Telegram URL needs a small adapter in between.
+- **Scope.** One URL for all projects. Only board items are reported, not runs started with `/tasks` or `/issues/run`. The body is this JSON; for messages to people use the channels below.
+
+## Notification channels
+
+The same events can go to people as messages. A channel is a plugin; `HARNESS_NOTIFY_CHANNELS` (JSON list) turns it on, with or without the webhook: `["whatsapp"]`, `["whatsapp", "telegram"]`. Set it for api, worker and beat alike, run `make migrate` and restart them; a channel with missing settings stops them at startup.
+
+By default a channel reports `waiting`, `succeeded` and `failed`; `HARNESS_<CHANNEL>_EVENTS` changes that (`cancelled` is the fourth). Each recipient is a separate delivery with the webhook's retries, so a rare repeat is possible. Messages are one way: requests are answered on the board. Story titles and questions leave for Meta's or Telegram's servers.
+
+**WhatsApp** (Business Platform, Cloud API)
+
+1. In a Meta app with the WhatsApp product, take the phone number ID and create a system user token with `whatsapp_business_messaging`. The temporary token from the dashboard expires within a day.
+2. Create a template named `agent_harness_update`, category Utility, language English (`en`), with this body, and wait for its approval. WhatsApp lets a business write first only with an approved template:
+
+   ```
+   Agent update: {{1}}
+   Project: {{2}}
+   Story: {{3}}
+   Details: {{4}}
+   Sent by your agent harness.
+   ```
+
+3. Set `HARNESS_WHATSAPP_TOKEN`, `HARNESS_WHATSAPP_PHONE_NUMBER_ID` and `HARNESS_WHATSAPP_RECIPIENTS` (`["+491701234567"]`, people who agreed to get the messages). Another template or language: `HARNESS_WHATSAPP_TEMPLATE`, `HARNESS_WHATSAPP_TEMPLATE_LANGUAGE`; it must have the same four parameters.
+
+Meta charges for template messages. A delivery counts as done when the API accepts it: whether it reached the phone is reported only to Meta's webhooks, which the harness doesn't receive. The worker logs Meta's error code for a rejected one.
+
+**Telegram**: create a bot with @BotFather, send it a message (or add it to a group), and set `HARNESS_TELEGRAM_TOKEN` and `HARNESS_TELEGRAM_CHAT_IDS` (`[123456789]`).
+
+**Your own**: a module with `create()` that returns a `Channel` (see [app/channels/__init__.py](app/channels/__init__.py); `telegram.py` is a short example). Put it in `app/channels/` and use its name, or install it anywhere the services can import it and use the dotted path, e.g. `["acme_harness.sms"]`.
 
 ## Security
 

@@ -1,11 +1,13 @@
-"""Outgoing webhook: tell another system that a story waits for a person or has finished.
+"""Notifications: tell other systems and people that a story waits for a person or has finished.
+
+They go to the outgoing webhook and to the channels in HARNESS_NOTIFY_CHANNELS (see app/channels/).
 
 `record` adds the event to the transaction that moves the item (see Engine._enter), so an event
 exists exactly when its transition does. `deliver` (beat) sends what is due and retries failures.
 Delivery is at least once and unordered: receivers drop repeats by `webhook-id` and order an
 item's events by `item.version`.
 
-Requests are signed as in Standard Webhooks (https://www.standardwebhooks.com), whose libraries
+Webhook requests are signed as in Standard Webhooks (https://www.standardwebhooks.com), whose libraries
 verify them: `webhook-signature` is `v1,` + base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`.
 """
 
@@ -16,13 +18,16 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Sequence
+from contextvars import ContextVar
 from datetime import timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .channels import Channel, load
 from .config import settings, webhook_key
 from .db import Database, HumanRequest, Project, WebhookDelivery, WorkItem, new_id, utcnow
 from .workflow import State
@@ -35,6 +40,39 @@ RETRY_DELAYS = (30, 120, 600, 3600, 3 * 3600, 6 * 3600, 12 * 3600)
 TIMEOUT_SECONDS = 10
 BATCH = 20
 KEEP = timedelta(days=7)  # delivered and given-up events
+
+# httpx logs the URL of every request, and here it may hold a token (Telegram's always does).
+_sending: ContextVar[bool] = ContextVar("sending", default=False)
+logging.getLogger("httpx").addFilter(lambda _: not _sending.get())
+
+
+class Webhook(Channel):
+    name = "webhook"
+    events = ("waiting", "succeeded", "failed", "cancelled")
+    recipients = ("",)  # the one URL
+    secret_env = ()  # celery_app drops its settings itself
+
+    async def send(
+        self, client: httpx.AsyncClient, recipient: str, delivery_id: str, payload: dict[str, Any]
+    ) -> str | None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        timestamp = int(time.time())
+        headers = {
+            "content-type": "application/json",
+            "webhook-id": delivery_id,
+            "webhook-timestamp": str(timestamp),
+            "webhook-signature": sign(settings.notify_webhook_secret, delivery_id, timestamp, body),
+        }
+        async with client.stream("POST", settings.notify_webhook_url, content=body, headers=headers) as r:
+            return None if r.is_success else f"HTTP {r.status_code}"
+
+
+# Loaded on import, so that a misconfigured channel stops the services at startup.
+plugins: list[Channel] = load(settings.notify_channels)
+
+
+def channels() -> Sequence[Channel]:
+    return [Webhook(), *plugins] if settings.notify_webhook_url else plugins
 
 
 async def record(
@@ -50,10 +88,9 @@ async def record(
     request: HumanRequest | None,
 ) -> None:
     """Add the event for `item` entering `state`, if it is one to report. The caller commits."""
-    if not settings.notify_webhook_url:
-        return
     event = "waiting" if request else st.terminal
-    if event is None:
+    targets = [(c.name, to) for c in channels() if event in c.events for to in c.recipients]
+    if not targets:
         return
     project = await s.get_one(Project, item.project_id)
     now = utcnow()
@@ -76,7 +113,12 @@ async def record(
             "request": request and {"id": request.id, "question": request.question, "options": request.options},
         },
     }
-    s.add(WebhookDelivery(id=new_id(), payload=payload, created_at=now, next_attempt_at=now))
+    s.add_all(
+        WebhookDelivery(
+            id=new_id(), channel=channel, recipient=to, payload=payload, created_at=now, next_attempt_at=now
+        )
+        for channel, to in targets
+    )
 
 
 def sign(secret: str, delivery_id: str, timestamp: int, body: bytes) -> str:
@@ -85,8 +127,9 @@ def sign(secret: str, delivery_id: str, timestamp: int, body: bytes) -> str:
 
 
 async def deliver(db: Database, transport: httpx.AsyncBaseTransport | None = None) -> int:
-    """Send the events that are due, at most BATCH; how many the receiver accepted."""
-    if not settings.notify_webhook_url:
+    """Send the events that are due, at most BATCH; how many were accepted."""
+    active = {c.name: c for c in channels()}
+    if not active:
         return 0
     async with db.session() as s:
         await s.execute(
@@ -97,7 +140,14 @@ async def deliver(db: Database, transport: httpx.AsyncBaseTransport | None = Non
         await s.commit()
         due = (await s.scalars(
             select(WebhookDelivery)
-            .where(WebhookDelivery.next_attempt_at <= utcnow())
+            .where(
+                WebhookDelivery.next_attempt_at <= utcnow(),
+                # Not to a channel or recipient that has been removed from the settings since.
+                or_(*(
+                    and_(WebhookDelivery.channel == c.name, WebhookDelivery.recipient.in_(c.recipients))
+                    for c in active.values()
+                )),
+            )
             .order_by(WebhookDelivery.next_attempt_at)
             .limit(BATCH)
         )).all()
@@ -105,7 +155,7 @@ async def deliver(db: Database, transport: httpx.AsyncBaseTransport | None = Non
     if not claimed:
         return 0
     async with httpx.AsyncClient(transport=transport) as client:
-        errors = await asyncio.gather(*(_send(client, d) for d in claimed))
+        errors = await asyncio.gather(*(_send(client, active[d.channel], d) for d in claimed))
     async with db.session() as s:
         for d, error in zip(claimed, errors, strict=True):
             done = {"last_error": error} if error else {
@@ -115,8 +165,8 @@ async def deliver(db: Database, transport: httpx.AsyncBaseTransport | None = Non
             if error:
                 final = d.attempts >= len(RETRY_DELAYS)
                 log.warning(
-                    "webhook %s (%s), attempt %d: %s%s",
-                    d.id, d.payload["type"], d.attempts + 1, error, ", giving up" if final else "",
+                    "%s %s (%s), attempt %d: %s%s",
+                    d.channel, d.id, d.payload["type"], d.attempts + 1, error, ", giving up" if final else "",
                 )
         await s.commit()
     return errors.count(None)
@@ -139,19 +189,13 @@ async def _claim(s: AsyncSession, d: WebhookDelivery) -> bool:
     return res.rowcount == 1  # type: ignore[attr-defined]
 
 
-async def _send(client: httpx.AsyncClient, d: WebhookDelivery) -> str | None:
-    """None if the receiver answered 2xx, else what went wrong. Never the URL: it may hold a token."""
-    body = json.dumps(d.payload, ensure_ascii=False).encode()
-    timestamp = int(time.time())
-    headers = {
-        "content-type": "application/json",
-        "webhook-id": d.id,
-        "webhook-timestamp": str(timestamp),
-        "webhook-signature": sign(settings.notify_webhook_secret, d.id, timestamp, body),
-    }
+async def _send(client: httpx.AsyncClient, channel: Channel, d: WebhookDelivery) -> str | None:
+    """None if the receiver accepted the event, else what went wrong. Of an exception only the type:
+    its text may hold the URL. Any exception, so that a faulty plugin doesn't hold up the others."""
+    _sending.set(True)  # for this task only: gather gives each its own context
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
-            async with client.stream("POST", settings.notify_webhook_url, content=body, headers=headers) as r:
-                return None if r.is_success else f"HTTP {r.status_code}"
-    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as e:
+            error = await channel.send(client, d.recipient, d.id, d.payload)
+    except Exception as e:
         return type(e).__name__
+    return error and error[:200]
