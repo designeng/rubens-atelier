@@ -503,3 +503,10 @@ export interface ScheduleOut {
   last_item_id: string | null;
   last_note: string | null;
 }
+
+export interface TelegramToken {
+  source: "env" | "saved" | "unreadable" | "none";
+  hint: string | null;
+  updated_at: string | null;
+  blocked: string | null; // why a token can't be saved here
+}

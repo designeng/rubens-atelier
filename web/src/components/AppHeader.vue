@@ -7,7 +7,7 @@ import { toasts } from "../toasts";
 import Icon from "./ui/Icon.vue";
 import Popover from "./ui/Popover.vue";
 
-const emit = defineEmits<{ settings: []; memory: []; employees: []; workspaces: []; github: []; "new-project": []; "new-item": []; token: [] }>();
+const emit = defineEmits<{ settings: []; memory: []; employees: []; workspaces: []; github: []; telegram: []; "new-project": []; "new-item": []; token: [] }>();
 const b = useBoardStore();
 const theme = ref<Theme>(loadTheme());
 
@@ -251,6 +251,7 @@ async function importIssues() {
       <button type="button" class="menu-item" role="menuitem" @click="emit('github')">
         <Icon name="plug" /> GitHub… <span class="hint">{{ githubHint }}</span>
       </button>
+      <button type="button" class="menu-item" role="menuitem" @click="emit('telegram')"><Icon name="plug" /> Telegram bot…</button>
       <button type="button" class="menu-item" role="menuitem" @click="emit('token')">
         <Icon name="key" /> API token… <span class="hint">{{ b.token.value ? "set" : "not set" }}</span>
       </button>

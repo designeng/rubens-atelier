@@ -406,6 +406,17 @@ class WebhookDelivery(Base):
     delivered_at: Mapped[datetime | None]
 
 
+class StoredSecret(Base):
+    """A secret saved on the board, encrypted with HARNESS_SECRETS_KEY (see app/stored_secrets.py)."""
+
+    __tablename__ = "stored_secrets"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    hint: Mapped[str] = mapped_column(String(8))  # its last characters, to tell which one is saved
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class Database:
     def __init__(self, url: str):
         self.engine = create_async_engine(url)
