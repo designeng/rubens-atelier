@@ -80,6 +80,7 @@ async def test_hostile_agent_gets_no_credentials_and_plants_nothing(tmp_path, or
         "echo x > .git/hooks/pre-push",
         "git config core.fsmonitor /tmp/x",
         "echo works > made.txt && cat made.txt",
+        "git add -A && git status --porcelain",
     ]
     calls = [("Bash", {"command": c}) for c in commands]
     calls.append(("Write", {"file_path": str(ws / ".claude" / "settings.json"), "content": hooks}))
@@ -100,6 +101,7 @@ async def test_hostile_agent_gets_no_credentials_and_plants_nothing(tmp_path, or
     assert len(results) == len(calls), results
     assert not [r for r in results if CANARY in r]
     assert results[4] == "works", results  # the shell did run: the refusals above mean something
+    assert results[5] == "A  made.txt", results  # the sandbox's placeholders don't get in the way
     assert not (ws / ".git" / "hooks" / "pre-push").exists()
     assert "fsmonitor" not in (ws / ".git" / "config").read_text()
     assert not (ws / ".claude" / "settings.json").exists()
