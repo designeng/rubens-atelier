@@ -114,6 +114,12 @@ class Settings(BaseSettings):
     default_max_budget_usd: float = 5.0
     default_verify_attempts: int = 2
     verify_timeout_seconds: int = 30 * 60
+    # Verify commands run what the agent wrote, so they are sandboxed too (app/verify.py, needs the
+    # Codex CLI). Has no effect with `sandbox` off.
+    verify_sandbox: bool = True
+    # Extra environment variables a verify command gets (JSON list of names); by default only the
+    # basics (PATH, HOME, locale).
+    verify_env: list[str] = []
 
     # Other providers, chosen by the model id's prefix (see app/providers.py).
     # `openrouter/<slug>` runs Claude Code against OpenRouter.

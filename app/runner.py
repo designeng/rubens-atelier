@@ -34,6 +34,10 @@ MAX_EVENT_STR = 8_000
 # virtualenv into the worker, and Claude Code inherits the worker's environment.
 HIDDEN_ENV_PREFIXES = ("HARNESS_",)
 HIDDEN_ENV = ("GITHUB_TOKEN", "GH_TOKEN", "VIRTUAL_ENV")
+# Claude Code needs these itself, so they can't be blanked: its sandbox withholds them from Bash.
+MODEL_CREDENTIALS = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+)  # fmt: skip
 
 # How to work in the harness's sandbox, in every agent's system prompt (so a resumed session keeps
 # it). Each refused command or file dumped through Bash costs a turn that re-reads the whole context.
@@ -173,6 +177,7 @@ def sandbox_settings() -> Any:
         "allowUnsandboxedCommands": False,
         "failIfUnavailable": True,
         "network": {"allowedDomains": list(settings.allowed_domains)},
+        "credentials": {"envVars": [{"name": n, "mode": "deny"} for n in MODEL_CREDENTIALS]},
     }
 
 

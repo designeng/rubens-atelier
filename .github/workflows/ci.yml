@@ -60,6 +60,13 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          load: true
+          tags: harness-sandbox-test
+      # Ubuntu runners forbid unprivileged user namespaces, which the sandbox needs.
+      - name: allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: sandbox boundaries
+        run: make test-sandbox
 
   helm:
     runs-on: ubuntu-latest
