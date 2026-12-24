@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref } from "vue";
 import type { ArtifactOut, Progress } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
+import { draftKey, drafts } from "../../drafts";
 import { todoMark } from "../../format";
 import ProgressBlock from "../ProgressBlock.vue";
 import Icon from "../ui/Icon.vue";
@@ -12,17 +13,16 @@ const emit = defineEmits<{ "toggle-session": [taskId: string] }>();
 
 const b = useBoardStore();
 
-const comment = ref("");
+const key = computed(() => draftKey.comment(b.slug.value, props.itemId));
+const comment = computed({ get: () => drafts.text(key.value), set: (text) => drafts.set(key.value, text) });
 const sending = ref(false);
-watch(
-  () => props.itemId,
-  () => (comment.value = ""),
-);
 async function send(): Promise<void> {
-  const body = comment.value.trim();
+  const [draft, text] = [key.value, comment.value];
+  const body = text.trim();
   if (!body || sending.value) return;
   sending.value = true;
-  if (await b.commentItem(props.itemId, body)) comment.value = "";
+  // Another story may be open by now, or more typed here: only what was sent is cleared.
+  if ((await b.commentItem(props.itemId, body)) && drafts.text(draft) === text) drafts.clear(draft);
   sending.value = false;
 }
 </script>

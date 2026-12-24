@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { ActionOut, ArtifactOut } from "../api/types";
+import type { ActionOut, ArtifactOut, RequestOut } from "../api/types";
 import { boardHash, useBoardStore, type ItemTab } from "../composables/useBoard";
+import { draftKey, drafts } from "../drafts";
 import { unsettledActions } from "../employees";
 import { canCancel, canDelete, rerunReasons } from "../format";
 import { urgencyLabel } from "../urgency";
@@ -75,6 +76,8 @@ watch(
   () => it.value?.id,
   () => (editing.value = false),
 );
+// An edit left by Esc, a click outside or another card waits in the browser until it is saved or discarded.
+const unsavedEdit = computed(() => !!it.value && editable.value && drafts.has(draftKey.editItem(b.slug.value, it.value.id)));
 function startEdit(): void {
   if (!it.value) return;
   editing.value = true;
@@ -114,6 +117,12 @@ async function run(action: () => Promise<void>): Promise<void> {
   } finally {
     busy.value = false;
   }
+}
+
+const decisionKey = computed(() => draftKey.decision(b.slug.value, it.value?.id ?? "", req.value?.id ?? ""));
+async function answer(request: RequestOut, option: string, comment: string): Promise<void> {
+  const key = decisionKey.value;
+  if (await b.answer(request, option, comment)) drafts.clear(key);
 }
 
 const TABS: { tab: ItemTab; label: string }[] = [
@@ -259,12 +268,14 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
         <ItemEditForm v-if="editing" :item="it" @close="editing = false" />
         <ItemDecision
           :request="req"
+          :draft-key="decisionKey"
+          :pr-url="it.pr_url"
           :latest-error="latestError"
           :attention="it.attention?.text"
           :busy="busy"
           :unsettled="unsettled"
           :actions-href="actionsHref"
-          @answer="(id, option, comment) => run(() => b.answer(id, option, comment))"
+          @answer="(request, option, comment) => run(() => answer(request, option, comment))"
         />
         <ItemNow
           v-if="it.progress"
@@ -277,6 +288,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
 
         <section v-if="!editing" class="section">
           <div class="section-title">Description</div>
+          <p v-if="unsavedEdit" class="note unsaved">
+            Your changes to this story are not saved yet.
+            <button type="button" class="btn link" @click="startEdit()">Continue editing</button>
+          </p>
           <div v-if="it.body" class="body-text">{{ it.body }}</div>
           <p v-else class="subtle">No description.</p>
         </section>

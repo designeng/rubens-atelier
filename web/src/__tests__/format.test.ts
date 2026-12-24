@@ -14,6 +14,7 @@ import {
   rerunReasons,
   runUsage,
   spendText,
+  stopWarning,
   todoMark,
   turnPercent,
 } from "../format";
@@ -214,5 +215,24 @@ describe("runUsage", () => {
 describe("budgetValue", () => {
   it("takes what a number field gives: text, or the number Vue made of it", () => {
     expect([budgetValue(0.5), budgetValue("0.5"), budgetValue(""), budgetValue(" ")]).toEqual([0.5, 0.5, null, null]);
+  });
+});
+
+describe("stopWarning", () => {
+  const story = { title: "Dark theme", progress: null, spent_usd: 0 };
+
+  it("doesn't ask when nothing is lost", () => {
+    expect(stopWarning(story)).toBeNull();
+    expect(stopWarning({ ...story, progress: { step: "planner", kind: "agent", queued: true } })).toBeNull();
+    expect(stopWarning({ ...story, progress: { step: "ci", kind: "check" } })).toBeNull();
+  });
+
+  it("names the running step and the money", () => {
+    const running = stopWarning({ ...story, progress: { step: "implementer", kind: "agent", task_id: "t" } });
+    expect(running).toContain("result is lost");
+    expect(running).not.toContain("$");
+    const spent = stopWarning({ ...story, spent_usd: 0.42 });
+    expect(spent).toContain("$0.42");
+    expect(spent).not.toContain("result is lost");
   });
 });

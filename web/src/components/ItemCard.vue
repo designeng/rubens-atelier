@@ -25,7 +25,7 @@ const urgency = computed(() => (props.item.priority > 0 ? urgencyLabel(props.ite
 
 <template>
   <article class="card" :class="badge?.tone ? `tone-${badge.tone}` : undefined">
-    <div v-if="badge || item.blocked.length || item.ready || urgency" class="chips">
+    <div v-if="badge || item.blocked.length || item.ready || urgency || item.external" class="chips">
       <span v-if="badge" class="chip" :class="badge.tone" :title="item.attention?.text || undefined">{{ badge.label }}</span>
       <span v-if="item.blocked.length" class="chip" :title="`Blocked by ${item.blocked.join(', ')}`">Blocked</span>
       <span v-if="item.ready" class="chip ok" title="All blockers succeeded; ready to start">Ready</span>

@@ -53,6 +53,8 @@ def test_projects_items_board_and_inbox(client):
     assert [e["to_state"] for e in detail["events"]] == path
 
     assert client.post(f"/requests/{req['id']}/answer", json={"option": "nope"}).status_code == 409
+    refused = client.post(f"/requests/{req['id']}/answer", json={"option": "rework"})
+    assert refused.status_code == 409 and "needs a comment" in refused.json()["detail"]
     r = client.post(f"/requests/{req['id']}/answer", json={"option": "merged", "comment": "thanks"})
     assert r.json() == {"advanced": True}
     assert client.get("/projects/app/inbox").json() == []

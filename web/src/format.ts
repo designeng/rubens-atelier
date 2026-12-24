@@ -1,4 +1,4 @@
-import type { Attention, Column, EventOut, Progress, RunOut, Todo } from "./api/types";
+import type { Attention, Column, EventOut, ItemOut, Progress, RunOut, Todo } from "./api/types";
 
 export function elapsed(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "";
@@ -62,6 +62,18 @@ export const canRunNow = (p: Progress): boolean => p.kind === "agent" && !!p.que
 // What a person may do with a story, by the column it is in; the server enforces the same.
 export const canCancel = (col: Column): boolean => col === "backlog" || col === "working" || col === "needs_human";
 export const canDelete = (col: Column): boolean => col === "backlog" || col === "failed";
+
+// What stopping a story throws away, as a question to ask first; null when nothing is lost: no agent runs, no money spent.
+export function stopWarning(item: Pick<ItemOut, "title" | "progress" | "spent_usd">): string | null {
+  const running = !!item.progress && (!!item.progress.task_id || isRunning(item.progress));
+  if (!running && !(item.spent_usd > 0)) return null;
+  const lost = [
+    running && "The step running now is stopped and its result is lost.",
+    item.spent_usd > 0 && `${formatUsd(item.spent_usd)} is already spent on it.`,
+    "You can put it back in the backlog, but it starts again from the first step.",
+  ];
+  return `Stop “${item.title}”?\n\n${lost.filter(Boolean).join("\n")}`;
+}
 
 // 1536 -> "1.5 KB"; the size of a workspace on disk.
 export function formatBytes(n: number): string {

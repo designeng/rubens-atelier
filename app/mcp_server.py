@@ -505,7 +505,8 @@ async def delete_item(item_id: str) -> str:
 @mcp.tool(annotations=WRITE)
 async def answer_request(request_id: str, option: str, comment: str = "") -> dict:
     """Answer an inbox request with one of its `options`. The comment becomes an artifact the next
-    agent reads (e.g. the clarification the planner asked for, or what to change)."""
+    agent reads (e.g. the clarification the planner asked for, or what to change). `answered` and
+    `rework` are refused without one."""
     return await _call("POST", f"/requests/{request_id}/answer", json={"option": option, "comment": comment})
 
 

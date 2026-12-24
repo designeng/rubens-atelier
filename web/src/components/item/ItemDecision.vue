@@ -1,29 +1,36 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import type { ActionOut, ArtifactOut, RequestOut } from "../../api/types";
+import { commentPrompt, missingText, optionClass, optionLabel } from "../../decisions";
+import { drafts } from "../../drafts";
 import { ACTION_LABEL } from "../../employees";
 import Icon from "../ui/Icon.vue";
 
 // What needs a person right now: the open request with its options, else the latest error.
 const props = defineProps<{
   request: RequestOut | null;
+  draftKey: string; // where the comment is kept until it is sent
+  prUrl: string | null;
   latestError?: ArtifactOut;
   attention?: string;
   busy: boolean;
   unsettled: ActionOut[]; // the task's actions that still wait for a person
   actionsHref: string;
 }>();
-const emit = defineEmits<{ answer: [requestId: string, option: string, comment: string] }>();
+const emit = defineEmits<{ answer: [request: RequestOut, option: string, comment: string] }>();
 
-// Polling replaces the item every 5 s; the comment survives as long as the request is the same.
-const comment = ref("");
-watch(
-  () => props.request?.id,
-  () => (comment.value = ""),
-);
+const comment = computed({ get: () => drafts.text(props.draftKey), set: (text) => drafts.set(props.draftKey, text) });
+const box = ref<HTMLTextAreaElement>();
+const problem = ref("");
+watch([() => props.request?.id, comment], () => (problem.value = ""));
 
-// The first answer is the suggested one; giving up is marked as destructive.
-const optionClass = (o: string, n: number) => (/abandon|cancel|reject|give up/i.test(o) ? "danger" : n === 0 ? "primary" : "");
+function choose(request: RequestOut, option: string): void {
+  problem.value = missingText(option, comment.value);
+  if (problem.value) box.value?.focus();
+  else emit("answer", request, option, comment.value);
+}
+// The merge itself happens on GitHub, so that is the main thing to do.
+const mergeOnGithub = computed(() => (props.request?.options.includes("merged") ? props.prUrl : null));
 </script>
 
 <template>
@@ -40,9 +47,21 @@ const optionClass = (o: string, n: number) => (/abandon|cancel|reject|give up/i.
       </ul>
       <a :href="actionsHref">Open Actions</a>
     </div>
-    <label for="dComment" class="sr-only">Comment for the next agent</label>
-    <textarea id="dComment" v-model="comment" rows="3" placeholder="Comment for the next agent (optional)"></textarea>
+    <label for="dComment" class="sr-only">{{ commentPrompt(request.options) }}</label>
+    <textarea
+      id="dComment"
+      ref="box"
+      v-model="comment"
+      rows="3"
+      :placeholder="commentPrompt(request.options)"
+      :aria-invalid="!!problem"
+      aria-describedby="dComment-err"
+    ></textarea>
+    <span id="dComment-err" class="err" role="alert">{{ problem }}</span>
     <div class="row">
+      <a v-if="mergeOnGithub" class="btn primary" :href="mergeOnGithub" target="_blank" rel="noopener">
+        Open PR on GitHub <Icon name="external" :size="14" />
+      </a>
       <button
         v-for="(o, n) in request.options"
         :key="o"
@@ -50,9 +69,9 @@ const optionClass = (o: string, n: number) => (/abandon|cancel|reject|give up/i.
         class="btn"
         :class="optionClass(o, n)"
         :disabled="busy"
-        @click="emit('answer', request.id, o, comment)"
+        @click="choose(request, o)"
       >
-        {{ o.charAt(0).toUpperCase() + o.slice(1) }}
+        {{ optionLabel(o) }}
       </button>
     </div>
   </section>

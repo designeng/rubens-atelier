@@ -21,7 +21,7 @@ const current = computed(() => b.projects.value.find((p) => p.slug === b.slug.va
 const projectMoney = computed(() => (current.value ? spendText(current.value.spent_usd, current.value.budget_usd) : null));
 
 const sc = computed(() => b.scheduler.value);
-const noWorker = computed(() => !!sc.value && !sc.value.workers.length);
+const noWorker = computed(() => b.noWorker());
 const capacityTone = computed(() => {
   const s = sc.value;
   if (!s) return "";

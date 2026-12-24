@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import type { EmployeeOut } from "../api/types";
 import { useBoardStore } from "../composables/useBoard";
+import { draftKey, drafts } from "../drafts";
 import { DEFAULT_URGENCY, URGENCY_LEVELS } from "../urgency";
 import { budgetValue } from "../format";
 import AppDialog from "./ui/AppDialog.vue";
@@ -22,12 +23,44 @@ const err = ref("");
 const busy = ref(false);
 const busyStart = ref(true);
 
+// What is typed stays in the browser until the story is created or the draft discarded.
+interface Draft {
+  title: string;
+  body: string;
+  budget: string | number;
+  urgency: number;
+  model: string;
+  employee: string;
+}
+let key = "";
+const typed = computed(() => !!(title.value.trim() || body.value.trim()));
+watch([title, body, budget, urgency, model, employee], () => {
+  if (!key) return;
+  const draft: Draft = {
+    title: title.value,
+    body: body.value,
+    budget: budget.value,
+    urgency: urgency.value,
+    model: model.value,
+    employee: employee.value,
+  };
+  drafts.set(key, typed.value ? draft : null);
+});
+function discard() {
+  drafts.clear(key);
+  key = "";
+  dlg.value?.close();
+}
+
 function open(initialTitle = "", initialEmployee = "") {
-  title.value = initialTitle;
-  body.value = "";
-  budget.value = "";
-  urgency.value = DEFAULT_URGENCY;
-  model.value = "";
+  key = draftKey.newItem(b.slug.value);
+  const draft = drafts.get<Draft>(key);
+  const wanted = initialEmployee || draft?.employee;
+  title.value = draft?.title || initialTitle;
+  body.value = draft?.body ?? "";
+  budget.value = draft?.budget ?? "";
+  urgency.value = draft?.urgency ?? DEFAULT_URGENCY;
+  model.value = draft?.model ?? "";
   err.value = "";
   employee.value = "";
   employees.value = [];
@@ -37,7 +70,7 @@ function open(initialTitle = "", initialEmployee = "") {
     .then((list) => {
       if (b.slug.value !== slug) return;
       employees.value = list.filter((e) => e.active);
-      if (employees.value.some((e) => e.slug === initialEmployee)) employee.value = initialEmployee;
+      if (employees.value.some((e) => e.slug === wanted)) employee.value = wanted!;
       else if (!hasRepo.value) employee.value = employees.value[0]?.slug ?? "";
     })
     .catch(b.fail);
@@ -68,7 +101,7 @@ async function create(start: boolean) {
       employee: employee.value || null,
       start,
     });
-    dlg.value?.close();
+    discard();
     emit("created");
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
@@ -114,7 +147,7 @@ defineExpose({ open });
     </form>
     <template #footer>
       <span class="err" role="alert">{{ err }}</span>
-      <button type="button" class="btn" @click="dlg?.close()">Cancel</button>
+      <button type="button" class="btn" @click="discard()">{{ typed ? "Discard" : "Cancel" }}</button>
       <button type="button" class="btn" :disabled="busy" title="Add to the backlog without starting" @click="create(false)">
         <span v-if="busy && !busyStart" class="spin"></span>Create
       </button>

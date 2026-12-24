@@ -1003,6 +1003,9 @@ async def test_planner_questions_go_to_a_person_and_back(make_factory):
     assert await f.path(item_id) == ["plan", "clarify"]
     req = await f.open_request(item_id)
     assert req.options == ["answered", "abandon"]
+    with pytest.raises(EngineError, match="needs a comment"):  # a run with nothing new would cost money
+        await f.engine.answer(req.id, "answered", comment="  ")
+    assert (await f.item(item_id)).state == "clarify"
     await f.engine.answer(req.id, "answered", comment="Lowercase, no punctuation.")
     await f.drain()
 
