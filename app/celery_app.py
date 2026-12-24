@@ -239,10 +239,16 @@ def run_employee_action(action_id: str) -> bool:
 
 @celery_app.task(name="harness.sweep_actions")
 def sweep_actions() -> list[str]:
-    """Expire employees' actions, give up the ones that died half-way, run the ones that got lost."""
+    """Expire employees' actions, give up the ones that died half-way (unless it can be looked up
+    what became of them), run the ones that got lost."""
     from . import approvals
 
-    lost = asyncio.run(_with_engine(lambda engine, _store: approvals.sweep(engine.db)))
+    async def run(engine, _store):
+        lost = await approvals.sweep(engine.db)
+        await toolbox.recheck(engine.db)
+        return lost
+
+    lost = asyncio.run(_with_engine(run))
     for action_id in lost:
         run_employee_action.apply_async(args=[action_id])
     return lost

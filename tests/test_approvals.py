@@ -159,7 +159,7 @@ async def test_a_call_only_proposes_and_an_approval_carries_it_out_with_the_resu
     assert not await toolbox.execute(db, action.id)  # nobody approved it
     await approvals.approve(db, action.id, action.digest, "Ann")
     assert await toolbox.execute(db, action.id)
-    assert mail.sent == [(Scope("office", "anna"), LETTER)]
+    assert mail.sent == [(Scope("office", "anna", action.id), LETTER)]
     (action,) = await office.actions()
     assert (action.status, action.result, action.decided_by, action.args) == ("done", "message id 17", "Ann", LETTER)
     assert action.created_at <= action.decided_at <= action.started_at <= action.finished_at

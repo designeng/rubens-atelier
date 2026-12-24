@@ -15,7 +15,7 @@ from . import approvals
 from .approvals import TOOL_TIMEOUT_SECONDS
 from .config import settings
 from .connectors import RESERVED, Connector, Scope, Tool, ToolError, load
-from .db import Database, Employee, EmployeeAction
+from .db import Database, Employee, EmployeeAction, Project
 from .models import ActionOrigin, EmployeeRef
 
 log = logging.getLogger(__name__)
@@ -93,6 +93,8 @@ def _wrap(connector: str, tool: Tool, scope: Scope) -> SdkMcpTool:
 
 def _proposal(connector: str, tool: Tool, scope: Scope, origin: ActionOrigin) -> SdkMcpTool:
     async def call(db: Database, args: dict[str, Any]) -> str:
+        if tool.check:
+            await tool.check(scope, copy.deepcopy(args))
         action, new = await approvals.propose(
             db, scope.project, scope.employee, origin, connector, tool.name, args
         )
@@ -128,7 +130,7 @@ def _journalled(name: str, call: Any) -> Any:
         try:
             async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):
                 return _result(await call(db, args))
-        except approvals.Refused as e:
+        except (approvals.Refused, ToolError) as e:
             return _result(f"Nothing was recorded: {e}", error=True)
         except Exception as e:
             log.exception("%s: the journal failed", name)
@@ -152,15 +154,18 @@ async def execute(db: Database, action_id: str) -> bool:
     if claimed is None or tool is None:
         return False
     action, project, employee = claimed
+    scope = Scope(project=project, employee=employee, action=action.id)
     try:
         async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):
-            text = await tool.run(Scope(project=project, employee=employee), copy.deepcopy(action.args))
+            text = await tool.run(scope, copy.deepcopy(action.args))
         status, result = approvals.DONE, _cut(str(text))
     except ToolError as e:
         status, result = approvals.FAILED, str(e)
     except Exception as e:
         # The request may have got through. Only the type: the text may hold a token.
         status, result = approvals.UNKNOWN, type(e).__name__
+        if proof := await _proof(tool, scope, action):
+            status, result = approvals.DONE, proof
     for delay in (1, 5, None):
         try:
             await approvals.finish(db, action_id, status, result)
@@ -171,6 +176,36 @@ async def execute(db: Database, action_id: str) -> bool:
             if delay is not None:
                 await asyncio.sleep(delay)
     return True
+
+
+async def _proof(tool: Tool, scope: Scope, action: EmployeeAction) -> str | None:
+    """What proves that an action of unknown outcome was carried out, if the tool can tell."""
+    if tool.verify is None:
+        return None
+    try:
+        async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):
+            proof = await tool.verify(scope, copy.deepcopy(action.args))
+    except Exception as e:
+        log.warning("action %s: its outcome could not be looked up: %s", action.id, type(e).__name__)
+        return None
+    return proof and _cut(proof)
+
+
+async def recheck(db: Database) -> list[str]:
+    """Look up what became of the actions whose outcome is unknown since a moment ago; the ones that
+    turned out to be done. The others stay with the person: no proof doesn't mean it wasn't done."""
+    found = []
+    for action_id in await approvals.uncertain(db):
+        async with db.session() as s:
+            action = await s.get_one(EmployeeAction, action_id)
+            project = await s.get_one(Project, action.project_id)
+            employee = await s.get_one(Employee, action.employee_id)
+        tool = writing_tools([action.connector]).get(approvals.name_of(action))
+        scope = Scope(project=project.slug, employee=employee.slug, action=action.id)
+        if tool and (proof := await _proof(tool, scope, action)):
+            await approvals.finish(db, action_id, approvals.DONE, proof)
+            found.append(action_id)
+    return found
 
 
 def _cut(text: str) -> str:

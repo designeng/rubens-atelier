@@ -39,6 +39,7 @@ class Scope:
 
     project: str  # slug
     employee: str  # slug
+    action: str = ""  # id of the action a writing tool is called for; "" while it is only being proposed
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,11 @@ class Tool:
     # The result is shown to the agent; of a tool that writes, to the person who approved it as well.
     run: Callable[[Scope, dict[str, Any]], Awaitable[str]]
     effect: Literal["read", "write"]  # write: changes anything outside the harness
+    # For tools that write, both optional and changing nothing themselves:
+    # raises ToolError if the action couldn't work, before it is proposed to a person;
+    check: Callable[[Scope, dict[str, Any]], Awaitable[None]] | None = None
+    # looks up whether an action of unknown outcome was carried out: what proves it, or None if nothing does.
+    verify: Callable[[Scope, dict[str, Any]], Awaitable[str | None]] | None = None
 
 
 class Connector(Protocol):

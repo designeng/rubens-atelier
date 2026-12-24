@@ -56,8 +56,8 @@ class Settings(BaseSettings):
     # Channels that write to people about the same events (JSON list; see app/channels/): "whatsapp",
     # "telegram" or a dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
     notify_channels: list[str] = []
-    # Connectors virtual employees may be given (JSON list; see app/connectors/): "knowledge" or a
-    # dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
+    # Connectors virtual employees may be given (JSON list; see app/connectors/): "knowledge", "mail"
+    # or a dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
     connectors: list[str] = []
     # An action an employee proposed can be approved for this long.
     action_ttl_hours: float = Field(default=24, gt=0)

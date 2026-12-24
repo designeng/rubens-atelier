@@ -63,6 +63,7 @@ MAX_PENDING = 10  # per task or chat
 BEGIN_WITHIN = timedelta(hours=1)  # an approval is not carried out long after it was given
 TOOL_TIMEOUT_SECONDS = 30
 STALE = timedelta(seconds=TOOL_TIMEOUT_SECONDS + 60)  # executing for longer: its process is gone
+RECHECK = timedelta(minutes=2)  # an unknown outcome is looked up for this long, if the tool can
 LOST = timedelta(seconds=15)  # approved for longer: whoever was to run it is gone
 MIN_DIGEST = 16  # characters of the digest that an approval has to name
 WRAP = 500  # characters of a value per line of a card
@@ -365,6 +366,13 @@ async def sweep(db: Database) -> list[str]:
             await s.commit()
     async with db.session() as s:
         return list(await s.scalars(select(EmployeeAction.id).where(lost)))
+
+
+async def uncertain(db: Database) -> list[str]:
+    """Actions whose outcome became unknown just now: worth looking it up."""
+    fresh = (EmployeeAction.status == UNKNOWN) & (EmployeeAction.finished_at > utcnow() - RECHECK)
+    async with db.session() as s:
+        return list(await s.scalars(select(EmployeeAction.id).where(fresh)))
 
 
 async def _expire(s: AsyncSession, action: EmployeeAction) -> None:
