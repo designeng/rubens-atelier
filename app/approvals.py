@@ -316,12 +316,14 @@ def _decided(action: EmployeeAction) -> DecisionError:
 
 
 async def begin(
-    db: Database, action_id: str, refusal: str | None, limit: Callable[[str, Employee], int | None] | None = None
+    db: Database, action_id: str, refusal: str | None, limit: Callable[[str, Employee], int | None] | None = None,
+    shares_limit: tuple[str, ...] = (),
 ) -> tuple[EmployeeAction, str, Employee] | None:
     """Claim an approved action: from here on it is this caller's to run, once. Returns it with the
     slug of its project and with its employee. None: it isn't to be run (any more).
     `refusal`: why this process can't run it; it fails then, as it does if it may not run any more.
-    `limit`: how many of its kind the employee may have carried out in a day, given the project's slug."""
+    `limit`: how many of its kind the employee may have carried out in a day, given the project's slug;
+    `shares_limit`: other tools of the connector that are of its kind."""
     async with db.session() as s:
         action = await _locked(s, action_id)
         if action.status != APPROVED:
@@ -338,7 +340,7 @@ async def begin(
         elif digest_of(action.connector, action.tool, action.args) != action.digest:
             refusal = "the arguments are not the ones that were approved"
         if not refusal and limit and (most := limit(project.slug, employee)) is not None:
-            if await _carried_out(s, action) >= most:
+            if await _carried_out(s, action, shares_limit) >= most:
                 refusal = f"nothing was done: the limit of {most} in 24 hours for {name_of(action)} is reached"
         if refusal:
             if await _move(s, action, (APPROVED,), status=FAILED, result=refusal, finished_at=utcnow()):
@@ -352,12 +354,12 @@ async def begin(
     return action, project.slug, employee
 
 
-async def _carried_out(s: AsyncSession, action: EmployeeAction) -> int:
+async def _carried_out(s: AsyncSession, action: EmployeeAction, shares_limit: tuple[str, ...]) -> int:
     """How many of the same kind the employee has had carried out lately, or may have."""
     query = select(func.count()).select_from(EmployeeAction).where(
         EmployeeAction.employee_id == action.employee_id,
         EmployeeAction.connector == action.connector,
-        EmployeeAction.tool == action.tool,
+        EmployeeAction.tool.in_((action.tool, *shares_limit)),
         EmployeeAction.status.in_((EXECUTING, DONE, UNKNOWN)),
         EmployeeAction.started_at > utcnow() - LIMIT_WINDOW,
     )

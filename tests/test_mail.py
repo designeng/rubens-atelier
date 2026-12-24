@@ -323,6 +323,71 @@ async def test_chat_shows_whom_the_letter_goes_to(db, store, mail, server):
     assert "sent to bob@example.com" in texts[0] and len(server.sent) == 1
 
 
+# New letters
+
+NEW = {"to": "carol@example.net", "subject": "Прогноз", "body": "Sunny."}
+
+
+async def test_a_new_letter_is_sent_once_approved_and_found_if_the_connection_breaks(db, store, mail, server):
+    office = await Office(db, store).open({"mail.send": "approve"})
+    office.agent.calls = [("mail.send", NEW)]
+    await office.factory.engine.start(office.item_id)
+    await office.factory.drain()
+    (action,) = await office.actions()
+    assert server.sent == [] and action.args == NEW
+    await approvals.approve(db, action.id, action.digest, "Ann")
+    server.breaks, server.accepted_anyway = smtplib.SMTPServerDisconnected("gone"), True
+    await toolbox.execute(db, action.id)
+    assert await status(db, action.id) == "done"
+    (sent,) = server.sent
+    assert (sent["To"], sent["Subject"], sent["In-Reply-To"]) == ("carol@example.net", "Прогноз", None)
+    assert sent["Message-ID"] == f"<action-{action.id}@example.org>"
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        ({"to": "carol@example.net, eve@example.com"}, "one e-mail address"),
+        ({"to": "Carol <carol@example.net>"}, "one e-mail address"),
+        ({"to": "carol@example.net\r\nBcc: eve@example.com"}, "one e-mail address"),
+        ({"to": "Team@example.org"}, "own address"),
+        ({"subject": "Hi\r\nBcc: eve@example.com"}, "single line"),
+        ({"body": " "}, "empty"),
+    ],
+)
+async def test_a_new_letter_that_is_wrong_is_never_proposed_nor_sent(mail, server, change, why):
+    for attempt in (mail.check_send, mail.send):
+        with pytest.raises(ToolError, match=why):
+            await attempt(OFFICE, NEW | change)
+    assert server.sent == []
+
+
+async def test_the_rules_say_whom_a_new_letter_may_go_to_and_sign_it(mail, server):
+    for rules in ({"allowed": ["example.com"]}, {"blocked": ["carol@example.net"]}):
+        with pytest.raises(ToolError, match="may write to"):
+            await mail.send(ruled(**rules), NEW)
+    assert server.sent == []
+    assert mail.sign(ruled(signature="Team"), NEW)["body"] == "Sunny.\n\nTeam"
+    await mail.send(ruled(allowed=["example.net"]), NEW)
+    assert len(server.sent) == 1
+
+
+async def test_replies_and_new_letters_share_the_daily_limit(db, store, mail, server):
+    office = await Office(db, store).open({"mail.reply": "approve", "mail.send": "approve"})
+    async with db.session() as s:
+        await s.execute(update(Employee).values(settings={"mail": {"daily_limit": 1}}))
+        await s.commit()
+    office.agent.calls = [("mail.reply", REPLY), ("mail.send", NEW)]
+    await office.factory.engine.start(office.item_id)
+    await office.factory.drain()
+    first, second = await office.actions()
+    for action in (first, second):
+        await approvals.approve(db, action.id, action.digest, "Ann")
+        await toolbox.execute(db, action.id)
+    assert await status(db, first.id) == "done" and await status(db, second.id) == "failed"
+    assert len(server.sent) == 1
+
+
 # What one employee may do with the mailbox
 
 

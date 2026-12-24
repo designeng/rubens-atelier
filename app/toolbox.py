@@ -165,6 +165,7 @@ async def execute(db: Database, action_id: str) -> bool:
         action_id,
         None if tool else f"{name} is not loaded (HARNESS_CONNECTORS)",
         lambda project, employee: limit(_scope(project, employee, action.connector)) if limit else None,
+        tool.shares_limit if tool else (),
     )
     if claimed is None or tool is None:
         return False
