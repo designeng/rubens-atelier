@@ -41,6 +41,7 @@ celery_app.conf.update(
         # Picks up slots freed by crashed steps and windows that reset since the last dispatch.
         "dispatch": {"task": "harness.dispatch", "schedule": 15},
         "sweep-actions": {"task": "harness.sweep_actions", "schedule": 15},
+        "run-schedules": {"task": "harness.run_schedules", "schedule": 15},
         # With webhooks on, GitHub events trigger the checks and polling is only a fallback.
         "poll-checks": {
             "task": "harness.poll_checks",
@@ -252,6 +253,14 @@ def sweep_actions() -> list[str]:
     for action_id in lost:
         run_employee_action.apply_async(args=[action_id])
     return lost
+
+
+@celery_app.task(name="harness.run_schedules")
+def run_schedules() -> list[str]:
+    """Give employees the work that is due (see app/schedules.py)."""
+    from . import schedules
+
+    return asyncio.run(_with_engine(lambda engine, _store: schedules.tick(engine)))
 
 
 @celery_app.task(name="harness.poll_checks")

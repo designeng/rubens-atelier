@@ -25,6 +25,7 @@ from ..db import (
     Employee,
     EmployeeAction,
     Project,
+    Schedule,
     aware,
     new_id,
     utcnow,
@@ -34,6 +35,7 @@ from ..models import ActionOrigin, FailureReason, TaskCreate, TaskInfo, TaskStat
 from ..providers import reports_cost, resumable, run_routed
 from ..runner import AgentRunner
 from ..scheduler import Scheduler
+from ..schedules import MESSAGE_PREFIX
 from ..store import TaskStore
 from . import Button, Incoming, Messenger, MessengerError, Press, SendError
 
@@ -368,6 +370,7 @@ class ChatService:
                 m.attempts += 1
             await s.commit()
             spent = (await project_spending(s, project.id)).project if project.budget_usd is not None else 0.0
+            allowance = await _allowance(s, messages)
 
         model = employee.model or settings.default_model
         left = None if project.budget_usd is None else project.budget_usd - spent
@@ -387,7 +390,7 @@ class ChatService:
         limit = settings.resume_max_context_tokens
         small = not limit or (conversation.context_tokens or 0) <= limit
         session = resumable(conversation.session_id, model) if small else None
-        cap = settings.chat_max_budget_usd if left is None else min(left, settings.chat_max_budget_usd)
+        cap = min(v for v in (settings.chat_max_budget_usd, left, allowance) if v is not None)
         origin = ActionOrigin(conversation_id=conversation.id, step=messages[0].id)
         cost = 0.0
         async with self._typing(conversation.chat_id):
@@ -516,8 +519,11 @@ class ChatService:
         lines: list[str] = []
         size = 0
         for m in earlier:  # the newest first, as many as fit
-            own = "The harness, about your action" if m.action_id else "You"
-            line = f"{_name(contact) if m.direction == 'in' else own}: {m.text}"
+            if m.direction == "in":
+                author = "Your schedule" if _scheduled(m) else _name(contact)
+            else:
+                author = "The harness, about your action" if m.action_id else "You"
+            line = f"{author}: {m.text}"
             size += len(line)
             if size > HISTORY_LIMIT:
                 break
@@ -682,7 +688,27 @@ def _name(contact: Contact) -> str:
 
 def _new_messages(contact: Contact, messages: Sequence[ChatMessage]) -> str:
     # In tags, so that a text beginning with "/" isn't taken for a command of Claude Code.
-    return "\n".join(
-        f'<message from="{_name(contact)}" at="{aware(m.created_at):%Y-%m-%d %H:%M} UTC">\n{m.text}\n</message>'
-        for m in messages
-    )
+    def wrap(m: ChatMessage) -> str:
+        at = f'at="{aware(m.created_at):%Y-%m-%d %H:%M} UTC"'
+        if _scheduled(m):
+            return (
+                f"<scheduled_task {at}>\n{m.text}\n</scheduled_task>\n"
+                "(Your colleagues set this up on a schedule. "
+                f"{_name(contact)} did not just write it, but reads your answer.)"
+            )
+        return f'<message from="{_name(contact)}" {at}>\n{m.text}\n</message>'
+
+    return "\n".join(wrap(m) for m in messages)
+
+
+def _scheduled(message: ChatMessage) -> bool:
+    return (message.external_id or "").startswith(MESSAGE_PREFIX)
+
+
+async def _allowance(s, messages: Sequence[ChatMessage]) -> float | None:
+    """What the schedules behind a turn let it cost; None if a person wrote as well."""
+    if not all(_scheduled(m) for m in messages):
+        return None
+    ids = {(m.external_id or "").split(":")[1] for m in messages}
+    budgets = list(await s.scalars(select(Schedule.budget_usd).where(Schedule.id.in_(ids))))
+    return sum(budgets) if budgets else None

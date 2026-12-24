@@ -15,6 +15,7 @@ what the factory is about: projects, the work graph, and the history of every st
   contacts          people who talk to employees in a messenger
   conversations     a contact's chat with one employee, and its messages in chat_messages
   employee_actions  what employees proposed to change outside the harness: who approved it, what came of it
+  schedules         when an employee gets a task or a message without anybody asking (see schedules.py)
   notes             project memory: lessons agents propose and people approve, put into later prompts
 
 The schema is versioned with Alembic: change a model here, then `make revision m="..."`.
@@ -339,6 +340,31 @@ class EmployeeAction(Base):
     # A person who found out what became of an `unknown` one.
     resolved_by: Mapped[str | None] = mapped_column(String(200))
     resolved_at: Mapped[datetime | None]
+
+
+class Schedule(Base):
+    """Regular work of an employee (`time` on `weekdays`), or a single run (`at`)."""
+
+    __tablename__ = "schedules"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))
+    # Where the employee answers; None = each run is a task on the board.
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"))
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text, default="")
+    time: Mapped[str | None] = mapped_column(String(5))  # HH:MM in `timezone`
+    weekdays: Mapped[list[int]] = mapped_column(JSON, default=list)  # 0 = Monday
+    at: Mapped[datetime | None]
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    budget_usd: Mapped[float] = mapped_column(default=1.0)  # of one run
+    active: Mapped[bool] = mapped_column(default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(index=True)  # None = paused or over
+    last_run_at: Mapped[datetime | None]
+    last_item_id: Mapped[str | None] = mapped_column(String(32))  # no foreign key: the task may be deleted
+    last_note: Mapped[str | None] = mapped_column(String(200))  # why the last run was skipped
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class WebhookDelivery(Base):

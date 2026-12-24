@@ -1,0 +1,335 @@
+"""Schedules: work an employee gets at a set time, daily or once, without anybody asking.
+
+A schedule fires as a task on the board or, if it names a conversation, as a message the employee
+answers in that chat. Beat calls `tick` every few seconds. Firing claims the due time and stores the
+task or message in one transaction, so a crash or a second beat can neither lose nor double a run.
+
+After an outage only the last missed run happens, late; if the next one is nearer than that one, it is
+skipped too. While agents are paused or a limit is reached nothing fires: the run stays due.
+"""
+
+import logging
+from datetime import UTC, datetime, time, timedelta
+from typing import Annotated
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from sqlalchemy import func, select, update
+
+from .board_api.deps import Db, _project
+from .board_api.schemas import Orm
+from .db import ChatMessage, Contact, Conversation, Employee, Schedule, WorkItem, aware, new_id, utcnow
+from .engine import Engine
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+WORKFLOW = "duty"
+MAX_OPEN_TASKS = 3  # unfinished tasks of one schedule; more would only pile up unread
+MESSAGE_PREFIX = "schedule:"  # external_id of the chat messages schedules write
+
+
+# When
+
+
+def next_run(schedule: Schedule, after: datetime) -> datetime | None:
+    """The first time after `after`, in UTC; None if there is none."""
+    if schedule.at is not None:
+        at = aware(schedule.at)
+        return at if at > after else None
+    zone = ZoneInfo(schedule.timezone)
+    clock = time.fromisoformat(schedule.time or "")
+    day = after.astimezone(zone).date()
+    for offset in range(9):  # a week, and room for a day whose time has passed
+        candidate = day + timedelta(days=offset)
+        if candidate.weekday() not in schedule.weekdays:
+            continue
+        # Through UTC: a time the clocks skip in spring becomes a real one.
+        moment = datetime.combine(candidate, clock, zone).astimezone(UTC)
+        if moment > after:
+            return moment
+    return None
+
+
+def latest_due(schedule: Schedule, now: datetime) -> datetime:
+    """The last of the runs that are due by `now`: after an outage there may be several."""
+    due = aware(schedule.next_run_at or now)
+    if schedule.at is not None:
+        return due
+    due = max(due, now - timedelta(days=8))  # the last one is at most a week back
+    while (later := next_run(schedule, due)) and later <= now:
+        due = later
+    return due
+
+
+# Firing
+
+
+async def tick(engine: Engine, now: datetime | None = None) -> list[str]:
+    """Fire what is due; the ids of the schedules that did."""
+    now = now or utcnow()
+    await _start_lost(engine)
+    async with engine.db.session() as s:
+        due = list(
+            await s.scalars(select(Schedule.id).where(Schedule.active, Schedule.next_run_at <= now))
+        )
+    if not due or (engine.scheduler and (await engine.scheduler.capacity())[0] <= 0):
+        return []
+    fired = []
+    for schedule_id in due:
+        try:
+            if await _fire(engine, schedule_id, now):
+                fired.append(schedule_id)
+        except Exception:
+            log.exception("schedule %s failed to fire", schedule_id)  # it stays due
+    return fired
+
+
+async def _fire(engine: Engine, schedule_id: str, now: datetime) -> bool:
+    item_id = None
+    async with engine.db.session() as s:
+        schedule = await s.get(Schedule, schedule_id)
+        if schedule is None or not schedule.active or schedule.next_run_at is None:
+            return False
+        due, following = latest_due(schedule, now), next_run(schedule, now)
+        skip = await _reason_to_skip(engine, s, schedule, due, following, now)
+        values = {"next_run_at": following, "active": following is not None, "last_note": skip}
+        if not skip:
+            values["last_run_at"] = now
+            if schedule.conversation_id is None:
+                item_id = values["last_item_id"] = new_id()
+        claimed = await s.execute(
+            update(Schedule)
+            .where(Schedule.id == schedule.id, Schedule.active, Schedule.next_run_at == schedule.next_run_at)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if claimed.rowcount != 1:  # somebody else was faster, or a person changed it
+            await s.rollback()
+            return False
+        if skip:
+            log.info("schedule %s skipped: %s", schedule.id, skip)
+        elif schedule.conversation_id:
+            s.add(
+                ChatMessage(
+                    conversation_id=schedule.conversation_id, direction="in", text=schedule.body or schedule.title,
+                    external_id=f"{MESSAGE_PREFIX}{schedule.id}:{due:%Y%m%dT%H%M%S}", created_at=now,
+                )
+            )
+        else:
+            day = due.astimezone(ZoneInfo(schedule.timezone)).date()
+            s.add(
+                WorkItem(
+                    id=item_id, project_id=schedule.project_id, employee_id=schedule.employee_id, kind="task",
+                    workflow=WORKFLOW, title=f"{schedule.title[:280]} · {day:%d.%m.%Y}", body=schedule.body,
+                    budget_usd=schedule.budget_usd, auto_start=True, source={"schedule": schedule.id},
+                )
+            )
+        await s.commit()
+    if item_id:
+        await engine.start_when_ready([item_id])
+    return not skip
+
+
+async def _reason_to_skip(
+    engine: Engine, s, schedule: Schedule, due: datetime, following: datetime | None, now: datetime
+) -> str | None:
+    if following and following - now < now - due:
+        return "missed while the factory was down; the next run is near"
+    if not (await s.get_one(Employee, schedule.employee_id)).active:
+        return "the employee is inactive"
+    if schedule.conversation_id:
+        if not (await s.get_one(Conversation, schedule.conversation_id)).active:
+            return "the chat is closed"
+        waiting = await s.scalar(
+            select(func.count()).select_from(ChatMessage).where(
+                ChatMessage.conversation_id == schedule.conversation_id,
+                ChatMessage.external_id.startswith(f"{MESSAGE_PREFIX}{schedule.id}:"),
+                ChatMessage.handled_at.is_(None),
+            )
+        )
+        return "the previous run has not been answered yet" if waiting else None
+    finished = engine.states_where(lambda st: bool(st.terminal))
+    query = select(WorkItem.source).where(WorkItem.employee_id == schedule.employee_id)
+    if finished is not None:
+        query = query.where(WorkItem.state.is_(None) | ~finished)
+    open_tasks = sum((source or {}).get("schedule") == schedule.id for source in await s.scalars(query))
+    if open_tasks >= MAX_OPEN_TASKS:
+        return f"{open_tasks} earlier tasks of this schedule are not finished"
+    return None
+
+
+async def _start_lost(engine: Engine) -> None:
+    """Tasks stored by a process that died before it started them. `version` 0: never started, so
+    one that a person put back into the backlog stays there."""
+    async with engine.db.session() as s:
+        lost = list(
+            await s.scalars(
+                select(WorkItem.id)
+                .join(Schedule, Schedule.last_item_id == WorkItem.id)
+                .where(WorkItem.state.is_(None), WorkItem.version == 0, WorkItem.auto_start)
+            )
+        )
+    if lost:
+        await engine.start_when_ready(lost)
+
+
+# API
+
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=280)]
+Clock = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+MAX_BODY = 20_000
+
+
+class _Fields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("timezone", check_fields=False)
+    @classmethod
+    def _zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (KeyError, ValueError, OSError):
+            raise ValueError("unknown time zone, use a name like Europe/Moscow") from None
+        return value
+
+    @field_validator("weekdays", check_fields=False)
+    @classmethod
+    def _days(cls, value: list[int]) -> list[int]:
+        if not value or not set(value) <= set(range(7)):
+            raise ValueError("weekdays are numbers from 0 (Monday) to 6 (Sunday), at least one")
+        return sorted(set(value))
+
+
+class ScheduleIn(_Fields):
+    employee: str = Field(description="Slug")
+    title: Title
+    body: str = Field(default="", max_length=MAX_BODY, description="What to do, as in a task")
+    time: Clock | None = Field(default=None, description="HH:MM for a recurring schedule")
+    weekdays: list[int] = Field(default=[0, 1, 2, 3, 4, 5, 6], description="0 is Monday")
+    at: AwareDatetime | None = Field(default=None, description="Instead of `time`: once, at this moment")
+    timezone: str = Field(default="UTC", description="IANA name; `time` and `weekdays` are in it")
+    conversation_id: str | None = Field(default=None, description="Answer in this chat instead of a task")
+    budget_usd: float = Field(default=1.0, gt=0, description="Most one run may cost")
+
+
+class SchedulePatch(_Fields):
+    """Fields left out stay. `time` makes it recurring, `at` a single run."""
+
+    title: Title = Field(default=None)
+    body: str = Field(default=None, max_length=MAX_BODY)
+    time: Clock = Field(default=None)
+    weekdays: list[int] = Field(default=None)
+    at: AwareDatetime = Field(default=None)
+    timezone: str = Field(default=None)
+    budget_usd: float = Field(default=None, gt=0)
+    active: bool = Field(default=None)
+
+
+class ScheduleOut(Orm):
+    id: str
+    employee_id: str
+    conversation_id: str | None
+    title: str
+    body: str
+    time: str | None
+    weekdays: list[int]
+    at: datetime | None
+    timezone: str
+    budget_usd: float
+    active: bool
+    next_run_at: datetime | None
+    last_run_at: datetime | None
+    last_item_id: str | None
+    last_note: str | None  # why the last run was skipped
+    created_at: datetime
+
+
+def _refuse(why: str) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, why)
+
+
+def _plan(schedule: Schedule) -> None:
+    schedule.next_run_at = next_run(schedule, utcnow()) if schedule.active else None
+    if schedule.active and schedule.next_run_at is None:
+        raise _refuse("this time has passed")
+
+
+@router.get("/projects/{slug}/schedules")
+async def list_schedules(slug: str, db: Db) -> list[ScheduleOut]:
+    project = await _project(db, slug)
+    async with db.session() as s:
+        rows = await s.scalars(
+            select(Schedule).where(Schedule.project_id == project.id).order_by(Schedule.created_at)
+        )
+        return [ScheduleOut.model_validate(r) for r in rows]
+
+
+@router.post("/projects/{slug}/schedules", status_code=status.HTTP_201_CREATED)
+async def create_schedule(slug: str, body: ScheduleIn, db: Db) -> ScheduleOut:
+    """Give an employee regular work (`time`, `weekdays`) or a single reminder (`at`)."""
+    project = await _project(db, slug)
+    if (body.time is None) == (body.at is None):
+        raise _refuse("give either time (recurring) or at (once)")
+    async with db.session() as s:
+        employee = await s.scalar(
+            select(Employee).where(Employee.project_id == project.id, Employee.slug == body.employee)
+        )
+        if employee is None:
+            raise _refuse(f"no employee {body.employee!r} in this project")
+        if body.conversation_id:
+            allowed = await s.scalar(
+                select(Conversation.id)
+                .join(Contact, Contact.id == Conversation.contact_id)
+                .where(
+                    Conversation.id == body.conversation_id, Conversation.employee_id == employee.id,
+                    Conversation.active, Contact.external.is_(False),
+                )
+            )
+            if allowed is None:
+                raise _refuse("no open chat of this employee with that id")
+        schedule = Schedule(
+            project_id=project.id, employee_id=employee.id, active=True, **body.model_dump(exclude={"employee"})
+        )
+        schedule.at = schedule.at and schedule.at.astimezone(UTC)
+        _plan(schedule)
+        s.add(schedule)
+        await s.commit()
+        return ScheduleOut.model_validate(schedule)
+
+
+@router.patch("/schedules/{schedule_id}")
+async def update_schedule(schedule_id: str, body: SchedulePatch, db: Db) -> ScheduleOut:
+    """Change or pause (`active: false`) a schedule. Runs missed during a pause are not made up for."""
+    fields = body.model_dump(exclude_unset=True)
+    if "time" in fields and "at" in fields:
+        raise _refuse("give either time (recurring) or at (once)")
+    if "time" in fields:
+        fields["at"] = None
+    elif "at" in fields:
+        fields |= {"time": None, "at": fields["at"].astimezone(UTC)}
+    async with db.session() as s:
+        schedule = await _get(s, schedule_id)
+        for field, value in fields.items():
+            setattr(schedule, field, value)
+        if fields.keys() & {"time", "weekdays", "at", "timezone", "active"}:
+            _plan(schedule)
+        await s.commit()
+        return ScheduleOut.model_validate(schedule)
+
+
+@router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_schedule(schedule_id: str, db: Db) -> None:
+    """Tasks and messages it has made stay."""
+    async with db.session() as s:
+        await s.delete(await _get(s, schedule_id))
+        await s.commit()
+
+
+async def _get(s, schedule_id: str) -> Schedule:
+    # Locked, so that an edit and a firing don't overwrite each other's next_run_at.
+    schedule = await s.get(Schedule, schedule_id, with_for_update=True)
+    if schedule is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "schedule not found")
+    return schedule

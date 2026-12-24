@@ -28,6 +28,7 @@ from . import (
     memory,
     metrics,
     sandbox_check,
+    schedules,
     terminal,
     webhooks,
     workspaces,
@@ -157,6 +158,7 @@ app.include_router(memory.router, dependencies=[Depends(require_token)])
 app.include_router(employees.router, dependencies=[Depends(require_token)])
 app.include_router(approvals_api.router, dependencies=[Depends(require_token)])
 app.include_router(chat_api.router, dependencies=[Depends(require_token)])
+app.include_router(schedules.router, dependencies=[Depends(require_token)])
 app.include_router(board_api.page)
 # Signed by GitHub with the webhook secret instead of the bearer token.
 app.include_router(webhooks.router)
