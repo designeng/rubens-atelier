@@ -62,9 +62,14 @@ jobs:
           cache-to: type=gha,mode=max
           load: true
           tags: harness-sandbox-test
-      # Ubuntu runners forbid unprivileged user namespaces, which the sandbox needs.
-      - name: allow user namespaces
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # What docker/apparmor-bwrap tells an Ubuntu host to do: runners have the same restrictions.
+      - name: let bubblewrap use user namespaces
+        run: |
+          sudo cp docker/apparmor-bwrap /etc/apparmor.d/atelier-bwrap
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          sudo apparmor_parser -r /etc/apparmor.d/atelier-bwrap
       - name: sandbox boundaries
         run: make test-sandbox
 

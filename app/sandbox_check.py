@@ -21,13 +21,16 @@ KEY = "harness:sandbox"
 PROBE_TIMEOUT = 5
 HINT = (
     "Bash will fail. Give the worker the `security_opt` from docker-compose.yml (on AppArmor hosts "
-    "also apparmor=unconfined), or set HARNESS_SANDBOX=false."
+    "also apparmor=unconfined, and on Ubuntu 24.04+ the host profile docker/apparmor-bwrap), or set "
+    "HARNESS_SANDBOX=false."
 )
 # The namespaces and mounts of Claude Code's sandbox: a fresh /proc is what fails in a container
-# when user namespaces alone work.
+# when user namespaces alone work. Inside, Claude Code's seccomp helper makes a second user namespace
+# for its own pid and mount ones, which Ubuntu 26.04's AppArmor profile for bwrap forbids.
 PROBE_ARGS = [
     "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
-    "--hostname", "localhost", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true",
+    "--hostname", "localhost", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+    "unshare", "--user", "--map-current-user", "--pid", "--mount", "--fork", "true",
 ]  # fmt: skip
 
 
