@@ -21,7 +21,8 @@ class TelegramBotSettings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    token: str  # the bot of the notification channel will do
+    # The bot of the notification channel will do. Empty = the one saved on the board.
+    token: str = ""
     api_url: str = "https://api.telegram.org"
 
 

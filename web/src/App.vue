@@ -9,6 +9,7 @@ import MemoryDialog from "./components/MemoryDialog.vue";
 import NewItemDialog from "./components/NewItemDialog.vue";
 import NewProjectDialog from "./components/NewProjectDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
+import TelegramDialog from "./components/TelegramDialog.vue";
 import TokenDialog from "./components/TokenDialog.vue";
 import Toasts from "./components/ui/Toasts.vue";
 import WorkspacesDialog from "./components/WorkspacesDialog.vue";
@@ -22,6 +23,7 @@ const memoryDialog = ref<InstanceType<typeof MemoryDialog>>();
 const employeesDialog = ref<InstanceType<typeof EmployeesDialog>>();
 const workspacesDialog = ref<InstanceType<typeof WorkspacesDialog>>();
 const githubDialog = ref<InstanceType<typeof GithubDialog>>();
+const telegramDialog = ref<InstanceType<typeof TelegramDialog>>();
 const projectDialog = ref<InstanceType<typeof NewProjectDialog>>();
 const itemDialog = ref<InstanceType<typeof NewItemDialog>>();
 const tokenDialog = ref<InstanceType<typeof TokenDialog>>();
@@ -50,6 +52,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     @employees="employeesDialog?.open()"
     @workspaces="workspacesDialog?.open()"
     @github="githubDialog?.open()"
+    @telegram="telegramDialog?.open()"
     @new-project="projectDialog?.open()"
     @new-item="itemDialog?.open()"
     @token="tokenDialog?.open()"
@@ -66,6 +69,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   <EmployeesDialog ref="employeesDialog" />
   <WorkspacesDialog ref="workspacesDialog" />
   <GithubDialog ref="githubDialog" />
+  <TelegramDialog ref="telegramDialog" />
   <NewProjectDialog ref="projectDialog" />
   <NewItemDialog ref="itemDialog" />
   <TokenDialog ref="tokenDialog" />

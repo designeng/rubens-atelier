@@ -73,6 +73,7 @@ def _scrub_secrets(**_):
         "HARNESS_GITHUB_APP_PRIVATE_KEY",
         "HARNESS_NOTIFY_WEBHOOK_URL",
         "HARNESS_NOTIFY_WEBHOOK_SECRET",
+        "HARNESS_SECRETS_KEY",
         *(name for c in (*notify.plugins, *toolbox.plugins.values()) for name in c.secret_env),
     ):
         os.environ.pop(name, None)
