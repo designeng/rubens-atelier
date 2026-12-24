@@ -8,6 +8,7 @@ Its memory is the project's notes plus its own: what it learns stays with it unt
 otherwise, and like any proposed note reaches prompts only once a person has approved it.
 """
 
+import hashlib
 from datetime import datetime
 from string import Template
 from typing import Annotated, Any, Literal
@@ -73,6 +74,40 @@ def render_prompt(template: str, employee: Employee, project: str) -> str:
         "abilities": abilities(toolbox.actions_of(employee)),
     }
     return Template(template).safe_substitute(fields)
+
+
+# A resumed session holds the instructions of the run that opened it, while the tools follow the
+# employee's settings of today. So the harness notes what each session was last told, and tells it
+# again when that is no longer true.
+BRIEF_TTL = 30 * 24 * 3600
+BRIEF_UPDATE = """Your instructions as they are now are below. Where they differ from what you were
+told earlier, about your role or about what you can do, these hold.
+<current_instructions>
+{}
+</current_instructions>
+
+"""
+
+
+class Brief:
+    def __init__(self, redis: Redis, template: str, employee: Employee, project: str):
+        self.redis, self.text = redis, render_prompt(template, employee, project)
+        # The connectors are not named in the text, but a tool gone or new is a change too.
+        given = "\n".join([self.text, *sorted(employee.connectors)])
+        self.digest = hashlib.sha256(given.encode()).hexdigest()
+
+    @staticmethod
+    def _key(session: str) -> str:
+        return f"harness:employee:brief:{session}"
+
+    async def update(self, session: str) -> str:
+        """What to put before the prompt of a run that resumes `session`; "" if it knows."""
+        if await self.redis.get(self._key(session)) == self.digest:
+            return ""
+        return BRIEF_UPDATE.format(self.text)
+
+    async def told(self, session: str) -> None:
+        await self.redis.set(self._key(session), self.digest, ex=BRIEF_TTL)
 
 
 Permissions = dict[str, Literal["approve", "deny"]]

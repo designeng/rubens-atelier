@@ -9,7 +9,7 @@ from app import toolbox
 from app.codex import unsupported
 from app.connectors import Scope, Tool, ToolError, load
 from app.connectors.knowledge import Knowledge, KnowledgeSettings
-from app.db import Employee, Note, Project, WorkItem
+from app.db import Employee, HumanRequest, Note, Project, WorkItem
 from app.engine import EngineError
 from app.execution import item_workspace
 from app.memory import render
@@ -293,3 +293,28 @@ def test_api_refuses_tasks_nobody_could_do(client, knowledge):
         plan = {"items": [{"key": "a", "title": "t", **body}]}
         assert client.post(f"/projects/{project}/plan", json=plan).status_code == 422
     assert client.post("/projects/office/import-issues").status_code == 422
+
+
+async def test_a_resumed_session_is_told_of_changed_settings(db, store, knowledge):
+    clerk = Clerk()
+    factory = Factory(db, store, gh=None, runner=clerk)
+    employee_id, item_id = await hire(db)
+
+    async def answer(option, comment):
+        async with db.session() as s:
+            request = await s.scalar(select(HumanRequest).where(HumanRequest.answer.is_(None)))
+        await factory.engine.answer(request.id, option, comment)
+        await factory.drain()
+        return clerk.specs[-1]
+
+    await factory.engine.start(item_id)
+    await factory.drain()
+    spec = await answer("answered", "The Basic one.")
+    assert spec.resume_session == "s1" and "<current_instructions>" not in spec.prompt  # nothing changed
+
+    async with db.session() as s:
+        (await s.get_one(Employee, employee_id)).instructions = "Sign as Ann."
+        await s.commit()
+    spec = await answer("rework", "Sign it anew.")
+    assert spec.resume_session == "s1" and "Sign as Ann." in spec.prompt.split("</current_instructions>")[0]
+    assert "Sign as Ann." not in (await answer("rework", "Shorter.")).prompt  # told once
