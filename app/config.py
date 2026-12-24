@@ -1,11 +1,15 @@
 import base64
+import logging
+import os
 import re
 from pathlib import Path
 
+from cryptography.fernet import Fernet
 from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict, SettingsError
 
 ROOT = Path(__file__).resolve().parent.parent
+log = logging.getLogger(__name__)
 
 
 def webhook_key(secret: str) -> bytes:
@@ -73,6 +77,9 @@ class Settings(BaseSettings):
     api_token: str = ""
     # Where the MCP server (python -m app.mcp_server) reaches the HTTP API; it sends `api_token`.
     api_url: str = "http://localhost:8000"
+    # Encrypts the secrets saved on the board (now: the Telegram bot token) in the database; 32 bytes in
+    # base64 (openssl rand -base64 32). Empty = nothing can be saved there. Same value in every process.
+    secrets_key: str = ""
 
     # Board terminal: run shell commands in a story's workspace. Remote code execution, so it
     # is off by default and refused unless `api_token` is set.
@@ -165,6 +172,15 @@ class Settings(BaseSettings):
     issue_verify_command: str = ""
 
     @model_validator(mode="after")
+    def _check_secrets_key(self) -> "Settings":
+        if self.secrets_key:
+            try:
+                Fernet(self.secrets_key)
+            except ValueError:
+                raise ValueError("HARNESS_SECRETS_KEY must be 32 bytes in base64 (openssl rand -base64 32)") from None
+        return self
+
+    @model_validator(mode="after")
     def _check_notify_webhook(self) -> "Settings":
         if self.notify_webhook_url:
             try:
@@ -195,7 +211,22 @@ def _explain(exc: SettingsError | ValidationError) -> str:
     return "\n".join(["invalid settings (check .env and the environment):", *problems])
 
 
+def restrict_env_files() -> None:
+    """Leave .env, which holds tokens and keys, readable and writable by its owner alone."""
+    for path in {ROOT / ".env", Path(".env").resolve()}:
+        try:
+            info = path.stat()
+            if info.st_uid == os.geteuid() and info.st_mode & 0o077:
+                path.chmod(0o600)
+                log.warning("%s was accessible to other users: its mode is now 600", path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:  # e.g. mounted read-only
+            log.warning("could not restrict access to %s: %s", path, e.strerror)
+
+
 def load_settings() -> Settings:
+    restrict_env_files()
     try:
         return Settings()
     except (SettingsError, ValidationError) as exc:

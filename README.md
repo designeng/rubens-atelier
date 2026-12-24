@@ -301,6 +301,8 @@ Meta charges for template messages. A delivery counts as done when the API accep
 
 **Telegram**: create a bot with @BotFather, send it a message (or add it to a group), and set `HARNESS_TELEGRAM_TOKEN` and `HARNESS_TELEGRAM_CHAT_IDS` (`[123456789]`).
 
+The token can instead be saved on the board (More → Telegram bot…). Set `HARNESS_SECRETS_KEY` (`openssl rand -base64 32`, the same in every process) and `HARNESS_API_TOKEN`, then run `make migrate`. The token is stored encrypted, is never shown again, and `make chat` picks up a new one within seconds. `HARNESS_TELEGRAM_TOKEN` wins when set. The harness also keeps `.env` readable by its owner only (mode 600).
+
 **Your own**: a module with `create()` that returns a `Channel` (see [app/channels/__init__.py](app/channels/__init__.py); `telegram.py` is a short example). Put it in `app/channels/` and use its name, or install it anywhere the services can import it and use the dotted path, e.g. `["acme_harness.sms"]`.
 
 ## Security

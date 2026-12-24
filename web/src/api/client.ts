@@ -37,6 +37,7 @@ import type {
   SchedulerStatus,
   TaskEvent,
   TaskInfo,
+  TelegramToken,
   WorkspaceList,
   WorkspacePhase,
   WorkspaceQueued,
@@ -236,6 +237,10 @@ export function createClient(
     deleteWorkspace: (id: string) => api<WorkspaceQueued>(`/workspaces/${seg(id)}`, "DELETE"),
     pruneWorkspaces: (body: PruneIn) => api<PruneResult>("/workspaces/prune", "POST", body),
     githubApp: () => api<GithubApp>("/github/app"),
+    telegramToken: () => api<TelegramToken>("/settings/telegram"),
+    saveTelegramToken: (token: string) =>
+      api<TelegramToken & { bot: string }>("/settings/telegram", "PUT", { token }),
+    deleteTelegramToken: () => api<void>("/settings/telegram", "DELETE"),
     installationRepositories: (id: number) => api<Repository[]>(`/github/installations/${seg(id)}/repositories`),
   };
 }
