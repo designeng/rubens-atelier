@@ -14,6 +14,7 @@ from celery import Celery
 from celery.signals import worker_process_init, worker_ready, worker_shutdown
 from redis.asyncio import Redis
 
+from . import notify
 from .config import settings
 from .worker_heartbeat import Heartbeat
 
@@ -52,7 +53,7 @@ celery_app.conf.update(
 )
 if settings.workspace_ttl_hours:
     celery_app.conf.beat_schedule["prune-workspaces"] = {"task": "harness.prune_workspaces", "schedule": 3600}
-if settings.notify_webhook_url:
+if notify.channels():
     celery_app.conf.beat_schedule["deliver-webhooks"] = {"task": "harness.deliver_webhooks", "schedule": 10}
 if settings.issue_repos:
     celery_app.conf.beat_schedule["poll-issues"] = {
@@ -70,6 +71,7 @@ def _scrub_secrets(**_):
         "HARNESS_GITHUB_APP_PRIVATE_KEY",
         "HARNESS_NOTIFY_WEBHOOK_URL",
         "HARNESS_NOTIFY_WEBHOOK_SECRET",
+        *(name for c in notify.plugins for name in c.secret_env),
     ):
         os.environ.pop(name, None)
 
@@ -237,9 +239,7 @@ def poll_checks(item_ids: list[str] | None = None) -> list:
 
 @celery_app.task(name="harness.deliver_webhooks")
 def deliver_webhooks() -> int:
-    from .notify import deliver
-
-    return asyncio.run(_with_engine(lambda engine, _store: deliver(engine.db)))
+    return asyncio.run(_with_engine(lambda engine, _store: notify.deliver(engine.db)))
 
 
 @celery_app.task(name="harness.reap_orphans")

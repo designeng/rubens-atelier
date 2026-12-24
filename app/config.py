@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     # Empty = off. Signed with the secret (base64, e.g. `openssl rand -base64 32`), which is required.
     notify_webhook_url: str = ""
     notify_webhook_secret: str = ""
+    # Channels that write to people about the same events (JSON list; see app/channels/): "whatsapp",
+    # "telegram" or a dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
+    notify_channels: list[str] = []
     # Bearer token for the HTTP API. Empty = only requests from this machine (loopback client,
     # loopback Host, no foreign Origin) are accepted: enough for local dev, set it anywhere else.
     api_token: str = ""
