@@ -22,7 +22,7 @@ const err = ref("");
 const busy = ref(false);
 const busyStart = ref(true);
 
-function open(initialTitle = "") {
+function open(initialTitle = "", initialEmployee = "") {
   title.value = initialTitle;
   body.value = "";
   budget.value = "";
@@ -37,7 +37,8 @@ function open(initialTitle = "") {
     .then((list) => {
       if (b.slug.value !== slug) return;
       employees.value = list.filter((e) => e.active);
-      if (!hasRepo.value) employee.value = employees.value[0]?.slug ?? "";
+      if (employees.value.some((e) => e.slug === initialEmployee)) employee.value = initialEmployee;
+      else if (!hasRepo.value) employee.value = employees.value[0]?.slug ?? "";
     })
     .catch(b.fail);
   dlg.value?.showModal();

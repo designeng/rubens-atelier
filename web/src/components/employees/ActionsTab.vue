@@ -10,7 +10,7 @@ import Icon from "../ui/Icon.vue";
 // What employees want to change outside the harness. Everything the action will do is on its card, and
 // approving sends the digest of exactly that card.
 defineProps<{ names: Record<string, string> }>();
-const emit = defineEmits<{ error: [text: string]; leave: [] }>();
+const emit = defineEmits<{ error: [text: string] }>();
 
 const PAGE = 30;
 const b = useBoardStore();
@@ -91,7 +91,7 @@ watch(b.board, () => load().catch((e) => emit("error", message(e))), { immediate
           <b>{{ a.connector }}.{{ a.tool }}</b>
           <span class="chip" :class="ACTION_LABEL[a.status].tone">{{ ACTION_LABEL[a.status].label }}</span>
           <span class="muted small">{{ names[a.employee] ?? a.employee }}, {{ dateTime(a.created_at) }}</span>
-          <a v-if="a.item_id" class="small" :href="itemHash(a.item_id, 'overview', b.slug.value)" @click="emit('leave')">open the task</a>
+          <a v-if="a.item_id" class="small item-link" :href="itemHash(a.item_id, 'overview', b.slug.value, b.view.value)">open the task</a>
           <span v-else-if="a.conversation_id" class="muted small">from a chat</span>
         </div>
         <dl class="args">

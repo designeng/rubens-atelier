@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref, watchEffect } from "vue";
 import AppHeader from "./components/AppHeader.vue";
 import BoardColumns from "./components/BoardColumns.vue";
-import EmployeesDialog from "./components/EmployeesDialog.vue";
+import EmployeesView from "./components/EmployeesView.vue";
 import GithubDialog from "./components/GithubDialog.vue";
 import ItemDetail from "./components/ItemDetail.vue";
 import MemoryDialog from "./components/MemoryDialog.vue";
@@ -20,7 +20,6 @@ provideBoard(b);
 
 const settingsDialog = ref<InstanceType<typeof SettingsDialog>>();
 const memoryDialog = ref<InstanceType<typeof MemoryDialog>>();
-const employeesDialog = ref<InstanceType<typeof EmployeesDialog>>();
 const workspacesDialog = ref<InstanceType<typeof WorkspacesDialog>>();
 const githubDialog = ref<InstanceType<typeof GithubDialog>>();
 const telegramDialog = ref<InstanceType<typeof TelegramDialog>>();
@@ -30,7 +29,7 @@ const tokenDialog = ref<InstanceType<typeof TokenDialog>>();
 
 // The tab names the open story, so browser history and tabs are told apart.
 watchEffect(() => {
-  document.title = b.item.value ? `${b.item.value.title} · Rubens Atelier` : "Rubens Atelier";
+  document.title = b.item.value ? `${b.item.value.title} · Rubens Atelier` : b.view.value === "tasks" ? "Rubens Atelier" : "Employees · Rubens Atelier";
 });
 
 // N opens the New story dialog from anywhere on the board, except while typing or in a dialog.
@@ -49,7 +48,6 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   <AppHeader
     @settings="settingsDialog?.open()"
     @memory="memoryDialog?.open()"
-    @employees="employeesDialog?.open()"
     @workspaces="workspacesDialog?.open()"
     @github="githubDialog?.open()"
     @telegram="telegramDialog?.open()"
@@ -62,11 +60,11 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <span>Running agents finish; no new agent step starts.</span>
     <button type="button" class="btn sm" @click="b.togglePause()">Resume queue</button>
   </div>
-  <BoardColumns @new-project="projectDialog?.open()" @new-item="itemDialog?.open()" @token="tokenDialog?.open()" />
+  <EmployeesView v-if="b.view.value !== 'tasks' && b.slug.value && !b.unauthorized.value" :key="b.slug.value" @new-item="itemDialog?.open('', $event)" />
+  <BoardColumns v-else @new-project="projectDialog?.open()" @new-item="itemDialog?.open()" @token="tokenDialog?.open()" />
   <ItemDetail />
   <SettingsDialog ref="settingsDialog" />
   <MemoryDialog ref="memoryDialog" />
-  <EmployeesDialog ref="employeesDialog" />
   <WorkspacesDialog ref="workspacesDialog" />
   <GithubDialog ref="githubDialog" />
   <TelegramDialog ref="telegramDialog" />
