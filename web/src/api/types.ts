@@ -493,6 +493,7 @@ export interface ScheduleIn {
   time?: string; // HH:MM, recurring
   weekdays?: number[]; // 0 is Monday
   at?: string; // or once, ISO 8601
+  on_mail?: boolean; // or whenever new letters arrive
   timezone: string;
   conversation_id: string | null;
   budget_usd: number;
@@ -507,6 +508,7 @@ export interface ScheduleOut {
   time: string | null;
   weekdays: number[];
   at: string | null;
+  on_mail: boolean;
   timezone: string;
   budget_usd: number;
   active: boolean;

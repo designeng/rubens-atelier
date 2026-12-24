@@ -90,6 +90,10 @@ class Imap:
                 assert self.folder == '"[Gmail]/&BB4-"'
                 hit = any(f'"{m["Message-ID"]}"' == args[-1] for m in s.sent)
                 return "OK", [b"1" if hit else b""]
+            if args[0] == "UID":  # "n:*" always includes the last letter, as real servers do
+                first = int(args[1].partition(":")[0])
+                last = max(s.letters, default=0)
+                return "OK", [" ".join(str(u) for u in s.letters if u >= first or u == last).encode()]
             uids = [u for u in s.letters if "UNANSWERED" not in args or r"\Answered" not in s.flags.get(u, ())]
             return "OK", [" ".join(map(str, uids)).encode()]
         if command == "FETCH":
