@@ -29,7 +29,7 @@ from typing import Any
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Connector, Scope, Tool, ToolError
+from . import Connector, Effect, Scope, Tool, ToolError
 
 SOCKET_TIMEOUT = 8  # seconds; a call takes a few round trips and has 30 seconds in all
 MARK_SECONDS = 4
@@ -141,7 +141,7 @@ class Mail(Connector):
         self._allow(scope)
         await asyncio.to_thread(self._draft, scope, args)
 
-    async def reply(self, scope: Scope, args: dict[str, Any]) -> str:
+    async def reply(self, scope: Scope, args: dict[str, Any]) -> Effect:
         self._allow(scope)
         try:
             draft = await asyncio.to_thread(self._draft, scope, args)
@@ -152,13 +152,17 @@ class Mail(Connector):
             async with asyncio.timeout(MARK_SECONDS):  # the letter is out: don't let this make it uncertain
                 await asyncio.to_thread(self._mark_answered, args["id"])
         except Exception:
-            return f"sent to {args['to']}, but the letter could not be marked as answered"
-        return f"sent to {args['to']}"
+            text = f"sent to {args['to']}, but the letter could not be marked as answered"
+        else:
+            text = f"sent to {args['to']}"
+        return Effect(text, ref=self._message_id(scope))
 
-    async def verify_reply(self, scope: Scope, args: dict[str, Any]) -> str | None:
+    async def verify_reply(self, scope: Scope, args: dict[str, Any]) -> Effect | None:
         """Only a find proves something: a letter that isn't there may still be on its way."""
-        found = await asyncio.to_thread(self._is_sent, self._message_id(scope))
-        return f"sent to {args['to']}: found among the sent letters" if found else None
+        message_id = self._message_id(scope)
+        if not await asyncio.to_thread(self._is_sent, message_id):
+            return None
+        return Effect(f"sent to {args['to']}: found among the sent letters", ref=message_id)
 
     # Blocking parts
 

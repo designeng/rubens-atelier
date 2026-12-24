@@ -43,18 +43,33 @@ class Scope:
 
 
 @dataclass(frozen=True)
+class Effect:
+    """What a tool that writes has changed: kept as the action's receipt (see approvals.py)."""
+
+    text: str  # for the person who approved it and for the agent
+    ref: str = ""  # what was created or changed, as the outside system names it: "Note/65f0", a Message-ID
+    version: str = ""  # the version the change produced, if the system counts them
+    # False: what `verify` found fits the action, but somebody else may have done the same.
+    exact: bool = True
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True)
 class Tool:
     name: str  # [a-z][a-z0-9_]*, unique within the connector
     description: str  # for the agent: what it does and when to use it
     input_schema: dict[str, Any]  # JSON schema of the arguments, an object
     # The result is shown to the agent; of a tool that writes, to the person who approved it as well.
-    run: Callable[[Scope, dict[str, Any]], Awaitable[str]]
+    # Such a tool should return an Effect, so that the receipt says what exactly was changed.
+    run: Callable[[Scope, dict[str, Any]], Awaitable[str | Effect]]
     effect: Literal["read", "write"]  # write: changes anything outside the harness
     # For tools that write, both optional and changing nothing themselves:
     # raises ToolError if the action couldn't work, before it is proposed to a person;
     check: Callable[[Scope, dict[str, Any]], Awaitable[None]] | None = None
     # looks up whether an action of unknown outcome was carried out: what proves it, or None if nothing does.
-    verify: Callable[[Scope, dict[str, Any]], Awaitable[str | None]] | None = None
+    verify: Callable[[Scope, dict[str, Any]], Awaitable[str | Effect | None]] | None = None
 
 
 class Connector(Protocol):

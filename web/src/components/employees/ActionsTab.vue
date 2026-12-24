@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { storage } from "../../api/client";
 import type { ActionOut } from "../../api/types";
 import { itemHash, useBoardStore } from "../../composables/useBoard";
-import { ACTION_LABEL, dateTime, needsDecision } from "../../employees";
+import { ACTION_LABEL, dateTime, needsDecision, receiptText } from "../../employees";
 import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
 
@@ -149,6 +149,9 @@ watch(b.board, () => load().catch((e) => emit("error", message(e))), { immediate
           <p v-if="a.resolved_by" class="small muted">Outcome recorded by {{ a.resolved_by }}</p>
           <p v-if="a.comment" class="small">Comment: {{ a.comment }}</p>
           <p v-if="a.result" class="small result">{{ a.result }}</p>
+          <p v-for="r in a.receipts" :key="r.source" class="small muted result">
+            Receipt: {{ receiptText(r) }}, {{ dateTime(r.observed_at) }}
+          </p>
         </details>
       </li>
     </ul>

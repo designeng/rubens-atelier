@@ -8,6 +8,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData, inspect, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.config import settings
@@ -55,8 +56,8 @@ def _create_pre_alembic(conn, *, drop: str | None = None) -> None:
     items.constraints -= {fk.constraint for fk in items.c.employee_id.foreign_keys}
     items.indexes -= {i for i in items.indexes if "employee_id" in i.columns}
     items._columns.remove(items.c.employee_id)
-    # migrations 0014 to 0016
-    for name in ("schedules", "chat_messages", "employee_actions", "conversations", "contacts"):
+    # migrations 0014 to 0017
+    for name in ("effect_receipts", "schedules", "chat_messages", "employee_actions", "conversations", "contacts"):
         legacy.remove(legacy.tables[name])
     legacy.remove(legacy.tables["employees"])
     legacy.tables["projects"].c.repo.nullable = False
@@ -82,6 +83,27 @@ def test_migrations_build_the_schema_of_the_models():
     assert _run(_revision) == _head()
     # A model change without a migration (or a migration the models disagree with) shows up here.
     assert _run(_diff) == []
+
+
+def test_receipts_can_only_be_added():
+    migrate()
+
+    def add(conn):
+        conn.execute(text("INSERT INTO projects (id, slug, auto_merge, merge_without_ci, scope_check, created_at)"
+                          " VALUES ('p', 'p', false, false, true, '2026-01-01')"))
+        conn.execute(text("INSERT INTO employees (id, project_id, slug, name, role, instructions, connectors, active,"
+                          " created_at) VALUES ('e', 'p', 'e', 'E', 'sales', '', '[]', true, '2026-01-01')"))
+        conn.execute(text("INSERT INTO employee_actions (id, project_id, employee_id, step, connector, tool, args,"
+                          " digest, status, created_at, expires_at)"
+                          " VALUES ('a', 'p', 'e', 1, 'mail', 'send', '{}', 'd', 'done', '2026-01-01', '2026-01-01')"))
+        conn.execute(text("INSERT INTO effect_receipts (id, action_id, digest, source, exact, text, observed_at)"
+                          " VALUES ('r', 'a', 'd', 'response', true, 'sent', '2026-01-01')"))
+
+    _run(add)
+    for change in ("UPDATE effect_receipts SET text = 'not sent'", "DELETE FROM effect_receipts"):
+        with pytest.raises(DBAPIError, match="can only be added to"):
+            _run(lambda c, change=change: c.execute(text(change)))
+    assert _run(lambda c: c.execute(text("SELECT text FROM effect_receipts")).scalar()) == "sent"
 
 
 def test_downgrade_to_base_drops_every_table():

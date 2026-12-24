@@ -14,6 +14,12 @@ out what happened. A step that runs again and makes the same call gets the actio
 What a person approves is what runs: `args` are never changed, and `digest`, which the approval has
 to name, is checked again before the tool is called.
 
+An action that was carried out has a receipt (EffectReceipt): what was changed outside, how we know,
+and the digest of what was approved. It is written in the transaction that makes the action `done`, so
+neither exists without the other. The outside system can't take part in that transaction. Between its
+answer and our commit the action is `executing`; if we die there, `sweep` and the tool's `verify` find
+the effect by the action's id. Receipts are only ever added, the database refuses to change them.
+
 News of an action goes where it was proposed, in the transaction that changes it: to a task as the
 artifact `action:<short id>` (so the board and the agent's next prompt show it), to a chat as a
 message. Whoever changes an action locks its task or conversation first, as the engine and the chat
@@ -33,12 +39,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
+from .connectors import Effect
 from .db import (
     Artifact,
     ChatMessage,
     Contact,
     Conversation,
     Database,
+    EffectReceipt,
     Employee,
     EmployeeAction,
     Project,
@@ -54,6 +62,9 @@ PENDING, APPROVED, EXECUTING = "pending", "approved", "executing"
 DONE, FAILED, UNKNOWN = "done", "failed", "unknown"
 REJECTED, EXPIRED, WITHDRAWN = "rejected", "expired", "withdrawn"
 OPEN = (PENDING, APPROVED, EXECUTING, UNKNOWN)  # the same call again would risk doing it twice
+
+# How we know of an effect: the outside system's answer, a later look at it, or a person's word.
+Source = Literal["response", "lookup", "person"]
 
 APPROVE, DENY = "approve", "deny"  # Employee.permissions
 ARTIFACT_PREFIX = "action:"
@@ -286,6 +297,8 @@ async def resolve(
             values["result"] = comment.strip()
         if not await _move(s, action, (UNKNOWN,), status=outcome, **values):
             raise DecisionError("decided", f"the outcome is not in question, the action's status is {action.status}")
+        if outcome == DONE:
+            await _receipt(s, action, Effect(comment.strip()), "person", by)
         await _announce(s, action)
         await s.commit()
     log.info("action %s: %s says it was %s", action.id, by, outcome)
@@ -331,17 +344,50 @@ async def begin(db: Database, action_id: str, refusal: str | None) -> tuple[Empl
     return action, project.slug, employee.slug
 
 
-async def finish(db: Database, action_id: str, status: str, result: str) -> None:
+async def finish(
+    db: Database, action_id: str, status: str, result: str | Effect, source: Source = "response"
+) -> None:
     """What came of it. Also accepted after `sweep` has given the action up, unless a person has
-    said by then what happened."""
+    said by then what happened: their word stays, but the receipt is kept beside it."""
+    effect = result if isinstance(result, Effect) else Effect(result)
     async with db.session() as s:
         action = await _locked(s, action_id)
         was = action.status
-        values = {"status": status, "result": result.replace("\0", ""), "finished_at": utcnow()}
-        if await _move(s, action, (EXECUTING, UNKNOWN), **values) and not (was == status == UNKNOWN):
+        values = {"status": status, "result": effect.text.replace("\0", ""), "finished_at": utcnow()}
+        moved = await _move(s, action, (EXECUTING, UNKNOWN), **values)
+        if moved and not (was == status == UNKNOWN):
             await _announce(s, action)
+        if status == DONE:
+            await _receipt(s, action, effect, source)
+            if not moved and action.status != DONE:
+                log.warning("action %s: carried out after all, but its status is already %s", action_id, action.status)
         await s.commit()
     log.log(logging.WARNING if status == UNKNOWN else logging.INFO, "action %s: %s", action_id, status)
+
+
+async def _receipt(
+    s: AsyncSession, action: EmployeeAction, effect: Effect, source: Source, by: str | None = None
+) -> None:
+    """Add the receipt, one per source. The caller holds the action locked, and commits."""
+    known = select(EffectReceipt.id).where(EffectReceipt.action_id == action.id, EffectReceipt.source == source)
+    if await s.scalar(known):
+        return
+    s.add(
+        EffectReceipt(
+            action_id=action.id, digest=action.digest, source=source, by=by, exact=effect.exact,
+            ref=effect.ref.replace("\0", "") or None, version=effect.version.replace("\0", "") or None,
+            text=effect.text.replace("\0", ""),
+        )
+    )
+
+
+async def receipts(s: AsyncSession, action_ids: Iterable[str]) -> dict[str, list[EffectReceipt]]:
+    """The receipts of the actions that have any, oldest first."""
+    found: dict[str, list[EffectReceipt]] = {}
+    query = select(EffectReceipt).where(EffectReceipt.action_id.in_(list(action_ids)))
+    for receipt in await s.scalars(query.order_by(EffectReceipt.observed_at)):
+        found.setdefault(receipt.action_id, []).append(receipt)
+    return found
 
 
 async def sweep(db: Database) -> list[str]:

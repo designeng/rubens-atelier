@@ -15,7 +15,7 @@ import httpx
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Connector, Scope, Tool, ToolError
+from . import Connector, Effect, Scope, Tool, ToolError
 
 TIMEOUT = 8  # seconds per request; a call makes up to two and has 30 seconds in all
 MAX_HITS = 20
@@ -158,22 +158,27 @@ class EspoCrm(Connector):
         if deal.get("versionNumber") not in (None, args["version"]):
             raise ToolError("the deal has changed since you read it: read it again")
 
-    async def update_deal(self, scope: Scope, args: dict[str, Any]) -> str:
+    async def update_deal(self, scope: Scope, args: dict[str, Any]) -> Effect:
         self._allow(scope)
         changes = self._changes(args)
         await self._before_writing("deal", args)
         headers = {"X-Version-Number": str(args["version"])}
-        await self._write("PUT", f"Opportunity/{_id(args)}", changes, headers)
-        return "changed: " + ", ".join(f"{k} = {v}" for k, v in changes.items())
+        path = f"Opportunity/{_id(args)}"
+        deal = await self._write("PUT", path, changes, headers)
+        text = "changed: " + ", ".join(f"{k} = {v}" for k, v in changes.items())
+        return Effect(text, ref=path, version=str(deal.get("versionNumber") or ""))
 
-    async def verify_update(self, scope: Scope, args: dict[str, Any]) -> str | None:
-        """The deal has the approved values and a later version than the one they were meant for."""
-        deal = await self._get(f"Opportunity/{_id(args)}")
+    async def verify_update(self, scope: Scope, args: dict[str, Any]) -> Effect | None:
+        """The deal has the approved values and a later version than the one they were meant for. Not
+        exact: a deal has no place for the action's id, and a colleague may have set the same values."""
+        path = f"Opportunity/{_id(args)}"
+        deal = await self._get(path)
         version = deal.get("versionNumber")
         if version is None or version <= args["version"]:
             return None
-        same = all(deal.get(k) == v for k, v in self._changes(args).items())
-        return "the deal in the CRM has these values" if same else None
+        if any(deal.get(k) != v for k, v in self._changes(args).items()):
+            return None
+        return Effect("the deal in the CRM has these values", ref=path, version=str(version), exact=False)
 
     def _changes(self, args: dict[str, Any]) -> dict[str, Any]:
         fields = {"stage": "stage", "amount": "amount", "close_date": "closeDate"}
@@ -192,20 +197,22 @@ class EspoCrm(Connector):
             raise ToolError("the note is empty")
         await self._named(_kind(args), args)
 
-    async def add_note(self, scope: Scope, args: dict[str, Any]) -> str:
+    async def add_note(self, scope: Scope, args: dict[str, Any]) -> Effect:
         self._allow(scope)
         kind = _kind(args)
         await self._before_writing(kind, args)
         post = f"{args['text'].strip()}\n\n{_mark(scope)}"
         note = {"type": "Post", "parentType": ENTITIES[kind], "parentId": _id(args), "post": post}
-        await self._write("POST", "Note", note)
-        return f"note added to {kind} {args['name']}"
+        added = await self._write("POST", "Note", note)
+        return Effect(f"note added to {kind} {args['name']}", ref=_note_ref(added))
 
-    async def verify_note(self, scope: Scope, args: dict[str, Any]) -> str | None:
+    async def verify_note(self, scope: Scope, args: dict[str, Any]) -> Effect | None:
         path = f"{ENTITIES[_kind(args)]}/{_id(args)}/stream"
         stream = await self._get(path, {"maxSize": 50, "filter": "posts"})
-        found = any(_mark(scope) in str(n.get("post")) for n in stream.get("list", []))
-        return "the note is in the CRM" if found else None
+        for note in stream.get("list", []):
+            if _mark(scope) in str(note.get("post")):
+                return Effect("the note is in the CRM", ref=_note_ref(note))
+        return None
 
     # Requests
 
@@ -239,8 +246,10 @@ class EspoCrm(Connector):
         answer.raise_for_status()
         return answer.json()
 
-    async def _write(self, method: str, path: str, body: dict[str, Any], headers: dict[str, str] | None = None) -> None:
-        """ToolError only when it is certain that nothing was changed."""
+    async def _write(
+        self, method: str, path: str, body: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        """The record as it is now. ToolError only when it is certain that nothing was changed."""
         async with self._client() as client:
             try:
                 answer = await client.request(method, path, json=body, headers=headers)
@@ -248,6 +257,11 @@ class EspoCrm(Connector):
                 raise ToolError(f"nothing was changed, no connection to the CRM: {type(e).__name__}") from None
         _refused(answer)
         answer.raise_for_status()
+        try:
+            record = answer.json()
+        except ValueError:
+            record = None
+        return record if isinstance(record, dict) else {}  # it is written: an odd answer must not make that uncertain
 
 
 def _refused(answer: httpx.Response) -> None:
@@ -275,6 +289,10 @@ def _id(args: dict[str, Any]) -> str:
     if not re.fullmatch(r"[0-9A-Za-z-]{1,36}", str(args["id"])):
         raise ToolError(f"no record {str(args['id'])[:40]!r}: use an id that search returned")
     return args["id"]
+
+
+def _note_ref(note: dict[str, Any]) -> str:
+    return f"Note/{note['id']}" if note.get("id") else ""
 
 
 def _mark(scope: Scope) -> str:
