@@ -1,20 +1,20 @@
 """Spending limits: what an item (with everything below it) and a project have cost so far.
 
-Spent money is the sum of `Run.cost_usd`; a run without a cost (it died before reporting)
-counts as zero. An item's limit covers its own runs and those of its descendants, so an
-epic's budget caps all of its stories. A new agent run may only start while every limit on
-the way up (the item, its ancestors, the project) still has money left.
+Spent money is the sum of `Run.cost_usd` (and, for the project, of its employees' chats); a run
+without a cost (it died before reporting) counts as zero. An item's limit covers its own runs and
+those of its descendants, so an epic's budget caps all of its stories. A new agent run may only
+start while every limit on the way up (the item, its ancestors, the project) still has money left.
 """
 
 from sqlalchemy import func, select
 
-from .db import Project, Run, WorkItem
+from .db import ChatMessage, Contact, Conversation, Project, Run, WorkItem
 
 
 class Spending:
     """Spent money of one project: per item (including descendants) and in total."""
 
-    def __init__(self, own: dict[str, float], parents: dict[str, str | None]):
+    def __init__(self, own: dict[str, float], parents: dict[str, str | None], chats: float = 0.0):
         self.parents = parents
         self.items = {item_id: 0.0 for item_id in parents}
         for item_id, cost in own.items():
@@ -22,7 +22,7 @@ class Spending:
             while node is not None and node in self.items:
                 self.items[node] += cost
                 node = parents.get(node)
-        self.project = sum(own.values())
+        self.project = sum(own.values()) + chats
 
     def item(self, item_id: str) -> float:
         return self.items.get(item_id, 0.0)
@@ -37,8 +37,20 @@ class Spending:
         return ids
 
 
+async def chat_spending(s, project_id: str) -> float:
+    return float(
+        await s.scalar(
+            select(func.coalesce(func.sum(ChatMessage.cost_usd), 0.0))
+            .join(Conversation, Conversation.id == ChatMessage.conversation_id)
+            .join(Contact, Contact.id == Conversation.contact_id)
+            .where(Contact.project_id == project_id)
+        )
+        or 0.0
+    )
+
+
 async def project_spending(s, project_id: str) -> Spending:
-    """Two queries, however many items the project has."""
+    """Three queries, however many items the project has."""
     items = await s.execute(select(WorkItem.id, WorkItem.parent_id).where(WorkItem.project_id == project_id))
     parents = dict(items.all())
     rows = await s.execute(
@@ -47,7 +59,8 @@ async def project_spending(s, project_id: str) -> Spending:
         .where(WorkItem.project_id == project_id)
         .group_by(Run.item_id)
     )
-    return Spending({item_id: float(cost) for item_id, cost in rows}, parents)
+    own = {item_id: float(cost) for item_id, cost in rows}
+    return Spending(own, parents, await chat_spending(s, project_id))
 
 
 async def remaining(s, item: WorkItem, project: Project) -> tuple[float | None, str | None]:

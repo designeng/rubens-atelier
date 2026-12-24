@@ -124,7 +124,7 @@ async def list_projects() -> list[dict]:
 @mcp.tool(annotations=WRITE)
 async def create_project(
     slug: str,
-    repo: str,
+    repo: str | None = None,
     base_branch: str | None = None,
     verify_command: str | None = None,
     auto_merge: bool = False,
@@ -133,7 +133,8 @@ async def create_project(
     budget_usd: float | None = None,
     installation_id: int | None = None,
 ) -> dict:
-    """Create a project. `slug` is lowercase letters, digits and dashes; `repo` is "owner/name".
+    """Create a project. `slug` is lowercase letters, digits and dashes; `repo` is "owner/name";
+    without one the project is for virtual employees only (create_employee).
     `verify_command` (e.g. "make test") is run after each implementer step. `merge_without_ci` lets auto_merge
     merge a PR no CI check reported on; `scope_check` shows the reviewer where a change leaves its plan."""
     body = {
@@ -171,6 +172,130 @@ async def import_issues(project: str) -> dict:
     return {"imported": [_card(i) for i in result["imported"]], "skipped": result["skipped"]}
 
 
+# Virtual employees
+
+
+@mcp.tool(annotations=READ)
+async def list_employees(project: str) -> dict:
+    """The project's virtual employees, and what a new one can be given: roles and connectors."""
+    return {
+        "employees": await _call("GET", f"/projects/{project}/employees"),
+        "options": await _call("GET", "/employees/options"),
+    }
+
+
+@mcp.tool(annotations=WRITE)
+async def create_employee(
+    project: str,
+    slug: str,
+    name: str,
+    role: str,
+    instructions: str = "",
+    connectors: list[str] = [],
+    model: str | None = None,
+    permissions: dict[str, Literal["approve", "deny"]] = {},
+) -> dict:
+    """Add a virtual employee, an agent that does tasks without a repository. `role` and `connectors`
+    are from list_employees' `options`; connectors are its only tools. Give it work with
+    create_item(employee=slug): it asks in the inbox when unsure, and a person accepts the result.
+    `permissions` lets it propose actions with tools that change things (`writes` in the options), e.g.
+    {"crm.update_deal": "approve"}: a person approves each one (list_actions). Left out = denied."""
+    body = {"slug": slug, "name": name, "role": role, "instructions": instructions,
+            "connectors": connectors, "model": model, "permissions": permissions}
+    return await _call("POST", f"/projects/{project}/employees", json=body)
+
+
+@mcp.tool(annotations=WRITE)
+async def invite_to_chat(employee_id: str) -> dict:
+    """A one-time invite, valid for a day, with which a colleague can talk to the employee in Telegram:
+    open `url`, or send `command` to the bot. Whoever uses it first gets in: give it to that person only."""
+    return await _call("POST", f"/employees/{employee_id}/invites")
+
+
+@mcp.tool(annotations=READ)
+async def list_actions(
+    project: str,
+    status: Literal[
+        "pending", "approved", "executing", "done", "failed", "unknown", "rejected", "expired", "withdrawn"
+    ] | None = "pending",
+    item_id: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """What the project's virtual employees proposed to change outside the factory, newest first, with the
+    exact arguments. `pending` ones wait for a person (approve_action, reject_action), `unknown` ones for
+    somebody to check whether they were done (resolve_action). None: the whole journal. `receipts` prove
+    what took effect outside; one with `exact` false fits the action but may be somebody else's change."""
+    params = {k: v for k, v in {"status": status, "item_id": item_id, "limit": limit}.items() if v is not None}
+    actions = await _call("GET", f"/projects/{project}/actions", params=params)
+    return [{k: v for k, v in a.items() if k != "shown"} for a in actions]  # `args` once more, for the board
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def approve_action(action_id: str, digest: str, by: str = "") -> dict:
+    """Have a pending action carried out, once, for real: a letter goes out, a deal changes. Only on the
+    user's explicit decision about this very action, after you have shown them its tool and all of its
+    arguments. `digest` is the one list_actions gave with those arguments, `by` who decided, for the
+    journal. The result appears in the journal, and where the action was proposed (its task or chat)."""
+    return await _call("POST", f"/actions/{action_id}/approve", json={"digest": digest, "by": by})
+
+
+@mcp.tool(annotations=WRITE)
+async def reject_action(action_id: str, comment: str = "", by: str = "") -> dict:
+    """Turn a pending action down: it will not be carried out. The employee reads the comment."""
+    return await _call("POST", f"/actions/{action_id}/reject", json={"comment": comment, "by": by})
+
+
+@mcp.tool(annotations=WRITE)
+async def resolve_action(
+    action_id: str, outcome: Literal["done", "failed"], comment: str = "", by: str = ""
+) -> dict:
+    """Record what became of an `unknown` action, once a person has checked. Carries nothing out."""
+    body = {"outcome": outcome, "comment": comment, "by": by}
+    return await _call("POST", f"/actions/{action_id}/resolve", json=body)
+
+
+@mcp.tool(annotations=READ)
+async def list_schedules(project: str) -> list[dict]:
+    """Regular work and reminders of the project's virtual employees. `last_note` says why the last run
+    was skipped."""
+    return await _call("GET", f"/projects/{project}/schedules")
+
+
+@mcp.tool(annotations=WRITE)
+async def create_schedule(
+    project: str,
+    employee: str,
+    title: str,
+    body: str = "",
+    time: str | None = None,
+    weekdays: list[int] = [0, 1, 2, 3, 4, 5, 6],
+    at: str | None = None,
+    timezone: str = "UTC",
+    conversation_id: str | None = None,
+    budget_usd: float = 1.0,
+) -> dict:
+    """Give an employee (slug) work without being asked each time: at `time` (HH:MM) on `weekdays` (0 is
+    Monday) in `timezone` (an IANA name: ask the user if unsure), or once, `at` an ISO 8601 moment with
+    an offset. Each run is a task on the board, or with `conversation_id` an answer in that chat. `budget_usd`
+    caps one run."""
+    body_ = {"employee": employee, "title": title, "body": body, "time": time, "weekdays": weekdays, "at": at,
+             "timezone": timezone, "conversation_id": conversation_id, "budget_usd": budget_usd}
+    return await _call("POST", f"/projects/{project}/schedules", json=body_)
+
+
+@mcp.tool(annotations=WRITE)
+async def pause_schedule(schedule_id: str, active: bool = False) -> dict:
+    """Pause a schedule, or with `active=True` resume it. Runs missed meanwhile are not made up for."""
+    return await _call("PATCH", f"/schedules/{schedule_id}", json={"active": active})
+
+
+@mcp.tool(annotations=DESTRUCTIVE)
+async def delete_schedule(schedule_id: str) -> str:
+    """Delete a schedule. The tasks and messages it has made stay."""
+    await _call("DELETE", f"/schedules/{schedule_id}")
+    return f"deleted {schedule_id}"
+
+
 # Board and stories
 
 
@@ -183,7 +308,8 @@ def _card(item: dict) -> dict:
 async def get_board(project: str, done_limit: int = 20) -> dict:
     """The project's stories by column: backlog, working, needs_human, done, failed. `done` holds
     only the `done_limit` most recent ones; `done_total` says how many there are. `proposed_notes`
-    counts notes agents proposed for the project's memory that wait for a person (list_notes).
+    counts notes agents proposed for the project's memory that wait for a person (list_notes),
+    `pending_actions` what employees proposed to do and a person has to approve or check (list_actions).
     `events_cursor` is the `after` to pass to wait_for to hear of everything that happens next."""
     r = await _request("GET", f"/projects/{project}/board", params={"done_limit": done_limit})
     board = {column: [_card(i) for i in items] for column, items in r.json().items()}
@@ -191,6 +317,7 @@ async def get_board(project: str, done_limit: int = 20) -> dict:
         **board,
         "done_total": int(r.headers.get("X-Done-Total", len(board.get("done", [])))),
         "proposed_notes": int(r.headers.get("X-Proposed-Notes", 0)),
+        "pending_actions": int(r.headers.get("X-Pending-Actions", 0)),
         "events_cursor": int(r.headers.get("X-Events-Cursor", 0)),
     }
 
@@ -266,16 +393,18 @@ async def create_item(
     blocked_by: list[str] = [],
     start: bool = False,
     auto_start: bool = False,
+    employee: str | None = None,
 ) -> dict:
     """Create a story in the backlog; `start=True` also starts it. `priority` is -100..100 (Low -10,
     Normal 0, High 10, Urgent 50). `issue` links a GitHub issue the PR will close. `blocked_by`
     lists story ids of the same project that must succeed first. `auto_start=True` starts the story
     by itself as soon as all of them have succeeded (right away if they already have).
+    `employee` (a slug from list_employees) gives the task to a virtual employee instead of the coding agents.
     For several stories that depend on each other, use create_plan."""
     payload = {
         "title": title, "body": body, "kind": kind, "priority": priority, "parent_id": parent_id,
         "issue": issue, "model": model, "lean_context": lean_context, "budget_usd": budget_usd,
-        "blocked_by": blocked_by, "start": start, "auto_start": auto_start,
+        "blocked_by": blocked_by, "start": start, "auto_start": auto_start, "employee": employee,
     }
     return _card(await _call("POST", f"/projects/{project}/items", json=payload))
 

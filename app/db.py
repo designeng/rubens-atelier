@@ -3,7 +3,8 @@
 Redis keeps what is short-lived (queue, agent event streams, leases); this keeps
 what the factory is about: projects, the work graph, and the history of every step.
 
-  projects          tenants: one repo each, with its own verify command
+  projects          tenants: one repo each, with its own verify command; without a repo only employees work there
+  employees         virtual employees of a project: role, instructions, connectors, model
   work_items        epics / stories / tasks; `state` + `version` drive the workflow engine
   runs              one agent step of an item: which state, which harness task, which verdict
   artifacts         what steps hand to each other (implementation summary, review, human notes)
@@ -11,6 +12,11 @@ what the factory is about: projects, the work graph, and the history of every st
   item_events       every state change, for the board and for loop guards
   webhook_deliveries  events for the outgoing webhook and channels, and their delivery
   task_transcripts  a finished run's harness task and event stream, kept after Redis expires them
+  contacts          people who talk to employees in a messenger
+  conversations     a contact's chat with one employee, and its messages in chat_messages
+  employee_actions  what employees proposed to change outside the harness: who approved it, what came of it
+  effect_receipts   proof that such an action took effect outside; rows are only added
+  schedules         when an employee gets a task or a message without anybody asking (see schedules.py)
   notes             project memory: lessons agents propose and people approve, put into later prompts
 
 The schema is versioned with Alembic: change a model here, then `make revision m="..."`.
@@ -22,7 +28,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -54,7 +60,7 @@ class Project(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
-    repo: Mapped[str] = mapped_column(String(200))  # GitHub owner/name
+    repo: Mapped[str | None] = mapped_column(String(200))  # GitHub owner/name; None = only employees work here
     base_branch: Mapped[str | None] = mapped_column(String(200))  # default: the repo's default branch
     verify_command: Mapped[str | None] = mapped_column(Text)
     # GitHub App installation that grants access to `repo`; None = the server-wide token.
@@ -70,6 +76,28 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class Employee(Base):
+    """A virtual employee (see employees.py): an agent with a role of its own that takes a project's
+    tasks through an `employee` workflow. It is never deleted, only made inactive: its tasks stay."""
+
+    __tablename__ = "employees"
+    __table_args__ = (UniqueConstraint("project_id", "slug"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    slug: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(100))
+    role: Mapped[str] = mapped_column(String(64))  # prompts/employees/<role>.md
+    instructions: Mapped[str] = mapped_column(Text, default="")  # added to the role's
+    connectors: Mapped[list[str]] = mapped_column(default=list)  # names from HARNESS_CONNECTORS
+    # Tools that change things, "<connector>.<tool>": "approve" (may propose, a person decides) or "deny".
+    # One that isn't listed is denied.
+    permissions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default="{}")
+    model: Mapped[str | None] = mapped_column(String(100))  # None = the workflow state's or the default
+    active: Mapped[bool] = mapped_column(default=True)  # False: its tasks can't be started
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class WorkItem(Base):
     __tablename__ = "work_items"
 
@@ -80,6 +108,8 @@ class WorkItem(Base):
     title: Mapped[str] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(Text, default="")
     workflow: Mapped[str] = mapped_column(String(64))
+    # Who does it, for `employee` workflows; None for the others.
+    employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), index=True)
     # None = backlog (not started). Otherwise a state of `workflow`.
     state: Mapped[str | None] = mapped_column(String(64), index=True)
     # Bumped on every transition; steps and answers carry the version they were created
@@ -200,6 +230,8 @@ class Note(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    # Whose memory it is; None = the whole project's.
+    employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), index=True)
     title: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text)
     # Free-form labels (language, area, kind of lesson); copying between projects selects by them.
@@ -212,6 +244,147 @@ class Note(Base):
     origin_note_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Contact(Base):
+    """A person who writes to a project's employees in a messenger (see app/chat/)."""
+
+    __tablename__ = "contacts"
+    __table_args__ = (UniqueConstraint("project_id", "channel", "external_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"))
+    channel: Mapped[str] = mapped_column(String(40))  # the messenger, e.g. telegram
+    external_id: Mapped[str] = mapped_column(String(100))  # the person's id there
+    name: Mapped[str] = mapped_column(String(100))
+    language: Mapped[str] = mapped_column(String(10), default="")
+    # A customer rather than a colleague. Nothing sets it yet: invites are for colleagues.
+    external: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "contact_id"),
+        # A chat leads to one employee at a time.
+        Index(
+            "ix_conversations_active_chat", "channel", "chat_id", unique=True,
+            postgresql_where=text("active"), sqlite_where=text("active"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))
+    contact_id: Mapped[str] = mapped_column(ForeignKey("contacts.id"))
+    channel: Mapped[str] = mapped_column(String(40))
+    chat_id: Mapped[str] = mapped_column(String(100))
+    active: Mapped[bool] = mapped_column(default=True)  # False: the bot ignores the person here
+    session_id: Mapped[str | None] = mapped_column(String(100))  # the agent's, to continue
+    context_tokens: Mapped[int | None]  # what the session's last request read
+    topic_from: Mapped[datetime | None]  # /new: earlier messages are left out of new sessions
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (UniqueConstraint("conversation_id", "external_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"))
+    direction: Mapped[str] = mapped_column(String(3))  # in: from the person | out: from the employee
+    external_id: Mapped[str | None] = mapped_column(String(100))  # in: the messenger's id
+    text: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[str | None] = mapped_column(String(32))  # out: the harness task that wrote it
+    cost_usd: Mapped[float | None]  # out: of the turn, on its first message
+    attempts: Mapped[int] = mapped_column(default=0)  # in: turns begun | out: attempts to send
+    next_attempt_at: Mapped[datetime | None]  # out: None = sent or given up
+    error: Mapped[str | None] = mapped_column(String(200))
+    # out: written by the harness about this action, not by the employee
+    action_id: Mapped[str | None] = mapped_column(ForeignKey("employee_actions.id"))
+    # Goes out with the buttons that decide the action, as far as its status allows by then.
+    buttons: Mapped[bool] = mapped_column(default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    handled_at: Mapped[datetime | None]  # in: answered | out: sent
+
+
+class EmployeeAction(Base):
+    """Something an employee proposed to change outside the harness, and the journal of what became of
+    it (see approvals.py). Rows are never deleted; `args` never change."""
+
+    __tablename__ = "employee_actions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))  # who proposed it
+    # Where it was proposed and its result goes: a task or a chat. Cleared if the task is deleted.
+    item_id: Mapped[str | None] = mapped_column(ForeignKey("work_items.id"), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"), index=True)
+    step: Mapped[int]  # the item's version, or the id of the first message of the chat turn
+    connector: Mapped[str] = mapped_column(String(40))
+    tool: Mapped[str] = mapped_column(String(40))
+    args: Mapped[dict[str, Any]]
+    digest: Mapped[str] = mapped_column(String(64))  # of connector, tool and args: what a person approves
+    # The same call in a step that runs again finds this row instead of adding one. None = withdrawn.
+    dedup_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    # pending → approved → executing → done | failed | unknown; pending → rejected | expired | withdrawn
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    seen_status: Mapped[str | None] = mapped_column(String(16))  # chat: the last status its agent was told
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    expires_at: Mapped[datetime]  # pending: decide by | approved: begin by
+    decided_by: Mapped[str | None] = mapped_column(String(200))
+    decided_at: Mapped[datetime | None]
+    comment: Mapped[str | None] = mapped_column(Text)  # why it was rejected or withdrawn
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    result: Mapped[str | None] = mapped_column(Text)
+    # A person who found out what became of an `unknown` one.
+    resolved_by: Mapped[str | None] = mapped_column(String(200))
+    resolved_at: Mapped[datetime | None]
+
+
+class EffectReceipt(Base):
+    """Proof that an action took effect outside the harness (see approvals.py). Only ever added: triggers
+    made by migration 0017 refuse changes. More than one only if an answer came after a person's word."""
+
+    __tablename__ = "effect_receipts"
+    __table_args__ = (UniqueConstraint("action_id", "source"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    action_id: Mapped[str] = mapped_column(ForeignKey("employee_actions.id"))
+    digest: Mapped[str] = mapped_column(String(64))  # the action's: what was approved
+    source: Mapped[str] = mapped_column(String(16))  # response | lookup | person
+    by: Mapped[str | None] = mapped_column(String(200))  # the person
+    ref: Mapped[str | None] = mapped_column(Text)  # what was created or changed, as the outside system names it
+    version: Mapped[str | None] = mapped_column(Text)  # of it, after the change
+    exact: Mapped[bool] = mapped_column(default=True)  # False: it fits, but may be somebody else's doing
+    text: Mapped[str] = mapped_column(Text, default="")
+    observed_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Schedule(Base):
+    """Regular work of an employee (`time` on `weekdays`), or a single run (`at`)."""
+
+    __tablename__ = "schedules"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))
+    # Where the employee answers; None = each run is a task on the board.
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"))
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text, default="")
+    time: Mapped[str | None] = mapped_column(String(5))  # HH:MM in `timezone`
+    weekdays: Mapped[list[int]] = mapped_column(JSON, default=list)  # 0 = Monday
+    at: Mapped[datetime | None]
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    budget_usd: Mapped[float] = mapped_column(default=1.0)  # of one run
+    active: Mapped[bool] = mapped_column(default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(index=True)  # None = paused or over
+    last_run_at: Mapped[datetime | None]
+    last_item_id: Mapped[str | None] = mapped_column(String(32))  # no foreign key: the task may be deleted
+    last_note: Mapped[str | None] = mapped_column(String(200))  # why the last run was skipped
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class WebhookDelivery(Base):

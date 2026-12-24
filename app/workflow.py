@@ -113,6 +113,9 @@ class State(BaseModel):
 class Workflow(BaseModel):
     name: str
     description: str = ""
+    # The work of a virtual employee: its agent steps run as the item's employee, in an empty
+    # directory instead of a clone. Nothing in it may need a repository.
+    employee: bool = False
     initial: str
     states: dict[str, State]
 
@@ -125,6 +128,10 @@ class Workflow(BaseModel):
             raise ValueError("a workflow needs a terminal `failed` state (the fallback)")
         if not any(s.terminal == "cancelled" for s in self.states.values()):
             raise ValueError("a workflow needs a terminal state with outcome `cancelled`")
+        if self.employee:
+            for name, st in self.states.items():
+                if st.action or st.check or st.watch or st.verify or st.diff or st.read_only or st.scope:
+                    raise ValueError(f"{name}: an employee workflow has no actions, checks or repo options")
         for name, st in self.states.items():
             for verdict, target in st.next.items():
                 if target not in names:

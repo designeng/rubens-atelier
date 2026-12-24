@@ -3,7 +3,7 @@
 RUN = uv run --env-file .env
 PORT ?= 8000
 
-.PHONY: help sync infra migrate revision prune-index api worker beat dev stop test test-sandbox lint web-build web-dev web-test mcp clean-branches release
+.PHONY: help sync infra migrate revision prune-index api worker beat chat dev stop test test-sandbox lint web-build web-dev web-test mcp clean-branches release
 
 help:
 	@echo "make sync   git pull --rebase, then git push; stops and lists the files on conflict"
@@ -15,6 +15,7 @@ help:
 	@echo "make api     uvicorn on :$(PORT) with reload (prints the board URL once started)"
 	@echo "make worker  celery worker (threads pool: prefork+spawn does not work on macOS)"
 	@echo "make beat    celery beat (orphan reaper, CI poller, issue poller)"
+	@echo "make chat    Telegram bot of the virtual employees"
 	@echo "make stop    stop redis and postgres"
 	@echo "make test    run the test suite"
 	@echo "make test-sandbox  check in Docker what a verify command can reach"
@@ -71,6 +72,10 @@ worker:
 
 beat:
 	$(RUN) celery -A app.celery_app beat -l info -s /tmp/celerybeat-schedule
+
+# Telegram bot of the virtual employees (docs/employees.ru.md); not part of `make dev`.
+chat:
+	$(RUN) python -m app.chat
 
 # The board is rebuilt on every start; for frontend work use make web-dev instead.
 dev: infra migrate web-build

@@ -6,6 +6,9 @@ project would otherwise rediscover. Projects differ (language, tooling, requirem
 keeps its own notes, and a fragment of one project's memory (picked notes, or every note with
 a tag) can be copied into another, or exported to a file and imported on another factory.
 
+A virtual employee keeps notes of its own next to the project's (`Note.employee_id`): only it reads
+them, and they are not copied or exported with the project's.
+
 Agents propose notes through the `notes` field of their structured answer; those wait as
 `proposed` until a person approves them (`active`) or deletes them. Only active notes reach
 prompts: a story's text can come from outside, and a lesson drawn from it must not steer every
@@ -23,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .board_api.deps import Db, _project
 from .board_api.schemas import Orm
-from .db import Note, Project, utcnow
+from .db import Employee, Note, Project, utcnow
 
 Status = Literal["proposed", "active", "archived"]
 
@@ -56,6 +59,7 @@ class NoteIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1)
     tags: list[Tag] = Field(default_factory=list, max_length=MAX_TAGS)
+    employee: str | None = Field(default=None, description="Slug of the only employee to read it; null = everyone")
 
     @field_validator("tags")
     @classmethod
@@ -82,6 +86,7 @@ class NotePatch(BaseModel):
 class NoteOut(Orm):
     id: str
     project_id: str
+    employee_id: str | None
     title: str
     content: str
     tags: list[str]
@@ -152,7 +157,20 @@ async def create_note(slug: str, body: NoteIn, db: Db) -> NoteOut:
     """A note written by a person is active at once: agents read it from their next fresh session."""
     project = await _project(db, slug)
     async with db.session() as s:
-        note = Note(project_id=project.id, created_by="user", status="active", **body.model_dump())
+        employee_id = None
+        if body.employee:
+            employee_id = await s.scalar(
+                select(Employee.id).where(Employee.project_id == project.id, Employee.slug == body.employee)
+            )
+            if employee_id is None:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "no such employee in this project")
+        note = Note(
+            project_id=project.id,
+            employee_id=employee_id,
+            created_by="user",
+            status="active",
+            **body.model_dump(exclude={"employee"}),
+        )
         s.add(note)
         await s.commit()
         return NoteOut.model_validate(note)
@@ -246,7 +264,9 @@ async def _pick(s: AsyncSession, project: Project, note_ids: list[str], tags: li
     them when nothing is asked for. A listed id that is not an active note there is a 404."""
     active = list(
         await s.scalars(
-            select(Note).where(Note.project_id == project.id, Note.status == "active").order_by(Note.created_at)
+            select(Note)
+            .where(Note.project_id == project.id, Note.status == "active", Note.employee_id.is_(None))
+            .order_by(Note.created_at)
         )
     )
     if missing := set(note_ids) - {n.id for n in active}:
@@ -303,11 +323,14 @@ async def _get(s: AsyncSession, note_id: str) -> Note:
     return note
 
 
-async def render(s: AsyncSession, project_id: str) -> str:
-    """The project's active notes as a prompt section, newest first within MEMORY_LIMIT; empty
-    when there are none."""
+async def render(s: AsyncSession, project_id: str, employee_id: str | None = None) -> str:
+    """The project's active notes (with the employee's own, if one is given) as a prompt section,
+    newest first within MEMORY_LIMIT; empty when there are none."""
     notes = await s.scalars(
-        select(Note).where(Note.project_id == project_id, Note.status == "active").order_by(Note.updated_at.desc())
+        select(Note)
+        .where(Note.project_id == project_id, Note.status == "active")
+        .where(or_(Note.employee_id.is_(None), Note.employee_id == employee_id))
+        .order_by(Note.updated_at.desc())
     )
     parts, size, left_out = [], 0, 0
     for n in notes:
@@ -325,7 +348,9 @@ async def render(s: AsyncSession, project_id: str) -> str:
     return MEMORY.replace("$notes", "".join(parts))
 
 
-async def propose(s: AsyncSession, project_id: str, item_id: str, role: str, notes: Any) -> int:
+async def propose(
+    s: AsyncSession, project_id: str, item_id: str, role: str, notes: Any, employee_id: str | None = None
+) -> int:
     """Store what an agent's answer proposed as `proposed` notes for a person to review. The answer
     is the agent's, so it is checked and clipped here; a title the project already has (in any
     status) is skipped, so a reviewer repeating itself every round adds nothing. Not committed."""
@@ -344,6 +369,7 @@ async def propose(s: AsyncSession, project_id: str, item_id: str, role: str, not
         s.add(
             Note(
                 project_id=project_id,
+                employee_id=employee_id,
                 title=title,
                 content=content[:PROPOSED_CONTENT_LIMIT],
                 tags=normalize_tags([str(t) for t in tags]),

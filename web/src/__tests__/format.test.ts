@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EventOut, Progress, RunOut } from "../api/types";
 import {
   attentionBadge,
+  budgetValue,
   canRunNow,
   compactTokens,
   elapsed,
@@ -207,5 +208,11 @@ describe("runUsage", () => {
 
   it("is null for a run without usage", () => {
     expect(runUsage(base)).toBeNull();
+  });
+});
+
+describe("budgetValue", () => {
+  it("takes what a number field gives: text, or the number Vue made of it", () => {
+    expect([budgetValue(0.5), budgetValue("0.5"), budgetValue(""), budgetValue(" ")]).toEqual([0.5, 0.5, null, null]);
   });
 });

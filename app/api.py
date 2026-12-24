@@ -19,8 +19,22 @@ from sse_starlette import EventSourceResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from . import board_api, checks, mcp_server, memory, metrics, sandbox_check, terminal, webhooks, workspaces
+from . import (
+    approvals_api,
+    board_api,
+    checks,
+    employees,
+    mcp_server,
+    memory,
+    metrics,
+    sandbox_check,
+    schedules,
+    terminal,
+    webhooks,
+    workspaces,
+)
 from .archive import events_after, load_transcript
+from .chat import api as chat_api
 from .config import settings
 from .db import Database
 from .engine import Engine, celery_enqueue
@@ -46,6 +60,7 @@ async def lifespan(app: FastAPI):
     app.state.db = Database(settings.database_url)
     app.state.scheduler = Scheduler(app.state.redis, celery_enqueue)
     app.state.exec_enqueue = terminal.celery_enqueue
+    app.state.actions_enqueue = approvals_api.celery_enqueue
     app.state.checks_enqueue = checks.celery_enqueue
     app.state.workspaces_enqueue = workspaces.celery_enqueue
     app.state.engine = Engine(
@@ -140,6 +155,10 @@ app = FastAPI(title="Claude Code agent harness", lifespan=lifespan)
 app.router.routes.append(Route("/mcp", McpEndpoint(), methods=["GET", "POST", "DELETE"]))
 app.include_router(board_api.router, dependencies=[Depends(require_token)])
 app.include_router(memory.router, dependencies=[Depends(require_token)])
+app.include_router(employees.router, dependencies=[Depends(require_token)])
+app.include_router(approvals_api.router, dependencies=[Depends(require_token)])
+app.include_router(chat_api.router, dependencies=[Depends(require_token)])
+app.include_router(schedules.router, dependencies=[Depends(require_token)])
 app.include_router(board_api.page)
 # Signed by GitHub with the webhook secret instead of the bearer token.
 app.include_router(webhooks.router)

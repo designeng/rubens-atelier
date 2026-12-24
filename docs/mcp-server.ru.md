@@ -110,6 +110,28 @@ R — только чтение, W — меняет состояние, D — н
 | `export_notes` | R | `GET /projects/{slug}/notes/export` | Активные заметки файлом (`note_ids`, `tags` или все): JSON для импорта или `format="markdown"` для чтения |
 | `import_notes` | W | `POST /projects/{slug}/notes/import` | Загрузить JSON из `export_notes`; заметки приходят как `proposed`, уже загруженное пропускается |
 
+### Действия виртуальных сотрудников
+
+Подробнее: [employees.ru.md](employees.ru.md#действия-с-подтверждением).
+
+| Инструмент | | Эндпоинт | Что делает |
+|---|---|---|---|
+| `list_actions` | R | `GET /projects/{slug}/actions` | Действия с точными аргументами; по умолчанию ждущие решения, `status=null` — весь журнал |
+| `approve_action` | D | `POST /actions/{id}/approve` | Подтверждает: действие выполнится на самом деле. Нужен `digest` из `list_actions` |
+| `reject_action` | W | `POST /actions/{id}/reject` | Отклоняет; `comment` прочитает сотрудник |
+| `resolve_action` | W | `POST /actions/{id}/resolve` | Записывает, чем закончилось действие с неизвестным исходом; ничего не выполняет |
+
+### Расписание виртуальных сотрудников
+
+Подробнее: [employees.ru.md](employees.ru.md#расписание).
+
+| Инструмент | | Эндпоинт | Что делает |
+|---|---|---|---|
+| `list_schedules` | R | `GET /projects/{slug}/schedules` | Расписания проекта; `last_note` — почему пропущен последний запуск |
+| `create_schedule` | W | `POST /projects/{slug}/schedules` | Регулярная работа (`time`, `weekdays`) или один запуск (`at`) |
+| `pause_schedule` | W | `PATCH /schedules/{id}` | Пауза; `active=true` возобновляет |
+| `delete_schedule` | D | `DELETE /schedules/{id}` | Удалить; созданные задачи остаются |
+
 ### Workspaces
 
 | Инструмент | | Эндпоинт | Что делает |

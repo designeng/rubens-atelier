@@ -7,7 +7,7 @@ import { toasts } from "../toasts";
 import Icon from "./ui/Icon.vue";
 import Popover from "./ui/Popover.vue";
 
-const emit = defineEmits<{ settings: []; memory: []; workspaces: []; github: []; "new-project": []; "new-item": []; token: [] }>();
+const emit = defineEmits<{ settings: []; memory: []; employees: []; workspaces: []; github: []; "new-project": []; "new-item": []; token: [] }>();
 const b = useBoardStore();
 const theme = ref<Theme>(loadTheme());
 
@@ -103,7 +103,7 @@ async function importIssues() {
       >
         <Icon :name="p.slug === b.slug.value ? 'check' : 'folder'" />
         {{ p.slug }}
-        <span class="hint">{{ p.repo }}</span>
+        <span class="hint">{{ p.repo ?? "no repository" }}</span>
       </button>
       <div class="menu-sep" role="separator"></div>
       <button type="button" class="menu-item" role="menuitem" :disabled="!b.slug.value" @click="emit('settings')">
@@ -113,10 +113,26 @@ async function importIssues() {
         <Icon name="book" /> Project memory…
         <span v-if="b.proposedNotes.value" class="hint">{{ b.proposedNotes.value }} to review</span>
       </button>
+      <button type="button" class="menu-item" role="menuitem" :disabled="!b.slug.value" @click="emit('employees')">
+        <Icon name="users" /> Virtual employees…
+        <span v-if="b.pendingActions.value" class="hint">{{ b.pendingActions.value }} to decide</span>
+      </button>
       <button type="button" class="menu-item" role="menuitem" @click="emit('new-project')"><Icon name="plus" /> New project…</button>
     </Popover>
 
     <span class="spacer"></span>
+
+    <button
+      v-if="b.pendingActions.value"
+      type="button"
+      class="btn sm chip-btn warn"
+      :title="`Virtual employees of ${b.slug.value} proposed actions; they wait for your decision`"
+      @click="emit('employees')"
+    >
+      <Icon name="users" :size="14" /> {{ b.pendingActions.value }}<span class="wide-only">
+        {{ b.pendingActions.value === 1 ? "action" : "actions" }} to decide</span
+      >
+    </button>
 
     <button
       v-if="b.proposedNotes.value"

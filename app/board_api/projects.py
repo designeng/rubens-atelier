@@ -9,10 +9,10 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 from sqlalchemy import func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from .. import github_app
+from .. import approvals, github_app
 from ..budget import forecast, project_spending
 from ..config import settings
-from ..db import HumanRequest, ItemEvent, Note, Project, WorkItem, new_id
+from ..db import Employee, EmployeeAction, HumanRequest, ItemEvent, Note, Project, WorkItem, new_id
 from ..engine import BACKLOG, Engine, EngineError
 from ..github import GitHub
 from .deps import Db, Eng, _project
@@ -46,6 +46,8 @@ router = APIRouter()
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
 async def create_project(body: ProjectIn, db: Db) -> ProjectOut:
     if body.installation_id:
+        if body.repo is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "installation_id needs a repo")
         # Only repos the installation was granted can be used; GitHub is the source of truth.
         try:
             repos = await github_app.list_repositories(body.installation_id)
@@ -130,6 +132,7 @@ async def create_item(slug: str, body: ItemIn, db: Db, engine: Eng) -> ItemOut:
     async with db.session() as s:
         await _check_parent(s, project.id, body.parent_id)
         item = _new_item(project.id, body, await _check_blockers(s, None, project.id, body.blocked_by))
+        await _assign(s, engine, item, body.employee)
         if body.start and (waiting := await engine.unfinished_blockers(s, item)):
             # Refused before anything is stored, so no half-created item is left behind.
             raise HTTPException(status.HTTP_409_CONFLICT, f"blocked by: {', '.join(waiting)}")
@@ -176,6 +179,7 @@ async def create_plan(slug: str, body: PlanIn, db: Db, engine: Eng) -> PlanOut:
             existing = await _check_blockers(s, None, project.id, existing)
             item = _new_item(project.id, spec, [ids[b] for b in local[spec.key]] + existing)
             item.id = ids[spec.key]
+            await _assign(s, engine, item, spec.employee, f"{spec.key}: ")
             if item.parent_id is None and epic is not None:
                 item.parent_id = epic.id
             if spec.start:
@@ -223,6 +227,24 @@ async def _check_parent(s, project_id: str, parent_id: str | None) -> None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "parent not found in this project")
 
 
+async def _assign(s, engine: Engine, item: WorkItem, employee: str | None, prefix: str = "") -> None:
+    """Give the item to the employee, and refuse one that nobody could do. Epics are never started."""
+    if employee:
+        item.employee_id = await s.scalar(
+            select(Employee.id).where(Employee.project_id == item.project_id, Employee.slug == employee)
+        )
+        if item.employee_id is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, f"{prefix}no employee {employee!r} in this project"
+            )
+    if item.kind == "epic":
+        return
+    try:
+        await engine.check_assignee(s, item)
+    except EngineError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{prefix}{e}") from None
+
+
 def _new_item(project_id: str, body: ItemIn, blocked_by: list[str]) -> WorkItem:
     return WorkItem(
         project_id=project_id,
@@ -252,6 +274,8 @@ async def import_issues(slug: str, db: Db, engine: Eng) -> ImportResult:
     An issue that already has an item (in any state, cancelled included) is skipped, so a repeat is a no-op.
     """
     project = await _project(db, slug)
+    if not project.repo:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "the project has no repository")
     try:
         gh = GitHub.for_project(project)
     except RuntimeError as e:
@@ -304,7 +328,8 @@ async def board(
 ) -> dict[Column, list[ItemOut]]:
     """The items of the project by column. The done column holds only the `done_limit` most
     recently updated items; how many there are in total is in the `X-Done-Total` header. Notes
-    agents proposed and no person has reviewed yet are counted in `X-Proposed-Notes`."""
+    agents proposed and no person has reviewed yet are counted in `X-Proposed-Notes`, employees' actions
+    that wait for a person (to be approved, or checked) in `X-Pending-Actions`."""
     project = await _project(db, slug)
     columns: dict[Column, list[ItemOut]] = {c: [] for c in Column.__args__}
     in_project = WorkItem.project_id == project.id
@@ -329,6 +354,12 @@ async def board(
         proposed = await s.scalar(
             select(func.count()).select_from(Note).where(Note.project_id == project.id, Note.status == "proposed")
         )
+        undecided = await s.scalar(
+            select(func.count()).select_from(EmployeeAction).where(
+                EmployeeAction.project_id == project.id,
+                EmployeeAction.status.in_((approvals.PENDING, approvals.UNKNOWN)),
+            )
+        )
         cursor = await _last_event_id(s, project.id)
         for item in [*open_items, *done_items]:
             out = await _item_with_progress(engine, s, item, dependents, blockers, runs, live, spending)
@@ -336,6 +367,7 @@ async def board(
     columns["done"].sort(key=lambda o: o.updated_at, reverse=True)
     response.headers["X-Done-Total"] = str(done_total)
     response.headers["X-Proposed-Notes"] = str(proposed)
+    response.headers["X-Pending-Actions"] = str(undecided)
     response.headers["X-Events-Cursor"] = str(cursor)
     return columns
 

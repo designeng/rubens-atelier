@@ -1,0 +1,104 @@
+"""Connectors: plugins that give virtual employees tools to work with (see app/employees.py).
+
+A plugin is a module with a `create()` function that returns a Connector. HARNESS_CONNECTORS lists
+the ones to load: a bare name is a module of this package (`knowledge`), a dotted one any importable
+module (`acme_harness.crm`). As with notification channels, a plugin reads its own settings and
+`create()` raises if they are incomplete, so a misconfigured one stops the services at startup.
+Each employee then names the loaded connectors it may use.
+
+Tools run in the worker's process, not in the agent's: the agent sees names, arguments and results,
+never a connector's credentials. A tool gets the Scope it is called for from the harness, not from
+the agent, so it can confine itself to that project's data whatever the agent asks for.
+
+A tool with effect="write" is never run by the agent: its call becomes an action that a person
+approves and the harness runs, once (see app/approvals.py). An employee may propose only the ones
+its permissions name.
+"""
+
+import importlib
+import re
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+RESERVED = "actions"  # the harness's own tools for employees that may propose actions
+
+
+class ToolError(Exception):
+    """Something the agent should read and act on ("no such document"). Its text is shown to the
+    agent, stored and logged, so no secrets in it. Of any other exception the agent sees only the type.
+
+    From a tool that writes it also means: nothing was changed. Whenever that isn't certain (a timeout,
+    a broken connection, a 5xx answer), let another exception through: a person will check."""
+
+
+@dataclass(frozen=True)
+class Scope:
+    """Whom a tool works for."""
+
+    project: str  # slug
+    employee: str  # slug
+    action: str = ""  # id of the action a writing tool is called for; "" while it is only being proposed
+
+
+@dataclass(frozen=True)
+class Effect:
+    """What a tool that writes has changed: kept as the action's receipt (see approvals.py)."""
+
+    text: str  # for the person who approved it and for the agent
+    ref: str = ""  # what was created or changed, as the outside system names it: "Note/65f0", a Message-ID
+    version: str = ""  # the version the change produced, if the system counts them
+    # False: what `verify` found fits the action, but somebody else may have done the same.
+    exact: bool = True
+
+    def __str__(self) -> str:
+        return self.text
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str  # [a-z][a-z0-9_]*, unique within the connector
+    description: str  # for the agent: what it does and when to use it
+    input_schema: dict[str, Any]  # JSON schema of the arguments, an object
+    # The result is shown to the agent; of a tool that writes, to the person who approved it as well.
+    # Such a tool should return an Effect, so that the receipt says what exactly was changed.
+    run: Callable[[Scope, dict[str, Any]], Awaitable[str | Effect]]
+    effect: Literal["read", "write"]  # write: changes anything outside the harness
+    # For tools that write, both optional and changing nothing themselves:
+    # raises ToolError if the action couldn't work, before it is proposed to a person;
+    check: Callable[[Scope, dict[str, Any]], Awaitable[None]] | None = None
+    # looks up whether an action of unknown outcome was carried out: what proves it, or None if nothing does.
+    verify: Callable[[Scope, dict[str, Any]], Awaitable[str | Effect | None]] | None = None
+
+
+class Connector(Protocol):
+    name: str  # stored with the employees that use it: renaming takes it away from them
+    secret_env: Sequence[str]  # variables to drop from the environment agents' processes inherit
+    tools: Sequence[Tool]
+
+
+def load(names: Iterable[str]) -> dict[str, Connector]:
+    loaded: dict[str, Connector] = {}
+    for name in names:
+        module = importlib.import_module(name if "." in name else f"{__name__}.{name}")
+        connector: Connector = module.create()
+        _check(connector)
+        if connector.name in loaded:
+            raise ValueError(f"HARNESS_CONNECTORS: two connectors are named {connector.name!r}")
+        loaded[connector.name] = connector
+    return loaded
+
+
+def _check(connector: Connector) -> None:
+    tools = [t.name for t in connector.tools]
+    for name in (connector.name, *tools):
+        # The two make up the agent's tool name, mcp__<connector>__<tool>.
+        if not _NAME.fullmatch(name) or "__" in name:
+            raise ValueError(f"HARNESS_CONNECTORS: bad connector or tool name {name!r}")
+    if len(set(tools)) != len(tools):
+        raise ValueError(f"HARNESS_CONNECTORS: {connector.name} has two tools of the same name")
+    if connector.name == RESERVED:
+        raise ValueError(f"HARNESS_CONNECTORS: the name {RESERVED!r} is taken by the harness")
+    if odd := [t.name for t in connector.tools if t.effect not in ("read", "write")]:
+        raise ValueError(f"HARNESS_CONNECTORS: {connector.name}: effect must be read or write ({', '.join(odd)})")

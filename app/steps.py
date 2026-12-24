@@ -34,16 +34,16 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import gitops, memory, scope
+from . import approvals, employees, gitops, memory, scope, toolbox
 from .actions import ACTIONS, ActionContext
 from .archive import archive_task
 from .budget import remaining
 from .config import settings
-from .db import Artifact, ItemEvent, Project, Run, WorkItem, utcnow
+from .db import Artifact, Employee, ItemEvent, Project, Run, WorkItem, utcnow
 from .engine import COMMENT, COMMENT_PREFIX, Engine, pending_comments
 from .execution import execute_task, item_workspace
 from .github import GitHub
-from .models import FailureReason, TaskCreate, TaskStatus
+from .models import ActionOrigin, FailureReason, TaskCreate, TaskStatus
 from .providers import reports_cost, resumable, route, run_routed
 from .reflection import HIDDEN
 from .runner import AgentRunner
@@ -118,9 +118,10 @@ async def run_step(
             return
         project = await s.get(Project, item.project_id)
 
-    gh = github_factory(project)
+    # An employee's work involves no repository, so it needs no access to one.
+    gh = None if engine.workflow(item.workflow).employee else github_factory(project)
     try:
-        cwd = await ensure_workspace(gh, project, item)
+        cwd = await ensure_workspace(gh, project, item) if gh else empty_workspace(item)
         async with db.session() as s:
             await s.execute(
                 update(WorkItem)
@@ -142,7 +143,8 @@ async def run_step(
         await _artifact(engine, item_id, "error", f"{item.state}: {type(e).__name__}: {e}")
         verdict = ERROR
     finally:
-        await gh.aclose()
+        if gh:
+            await gh.aclose()
     if verdict in (RATE_LIMITED, RESTART):
         if scheduler:
             await scheduler.release(item_id, version, dispatch=False)
@@ -210,6 +212,14 @@ def restarts_key(item_id: str, version: int) -> str:
     return f"harness:restarts:{item_id}:{version}"
 
 
+def empty_workspace(item: WorkItem) -> Path:
+    """An employee's agent has no file tools; Claude Code still needs a directory to run in, and
+    finds the item's sessions by it."""
+    cwd = item_workspace(item.id)
+    cwd.mkdir(parents=True, exist_ok=True)
+    return cwd
+
+
 async def ensure_workspace(gh: GitHub, project: Project, item: WorkItem) -> Path:
     """One clone and branch per item, kept across steps so later roles see earlier work."""
     cwd = item_workspace(item.id)
@@ -235,6 +245,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
     async with db.session() as s:
         run = await s.scalar(select(Run).where(Run.item_id == item.id, Run.version == item.version))
         if run is None:
+            employee = await s.get_one(Employee, item.employee_id) if item.employee_id else None
             left, limit = await remaining(s, item, project)
             if left is not None and left <= 0:
                 content = f"{st.agent} not started: the budget of the {limit} is used up. Raise it, then retry."
@@ -242,7 +253,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
                 await s.commit()
                 log.warning("item %s: %s", item.id, content)
                 return FailureReason.budget.value
-            model = item.model or st.model or settings.default_model
+            model = item.model or (employee and employee.model) or st.model or settings.default_model
             if left is not None and not reports_cost(model):
                 content = f"{st.agent} not started: {model} reports no cost, so the {limit}'s budget can't be kept."
                 s.add(Artifact(item_id=item.id, name="error", content=content))
@@ -284,10 +295,14 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             else:
                 limits = limits_note(st, item.state, settings.default_max_turns, cap if reports_cost(model) else None)
                 since = previous if session else None
-                prompt = await build_prompt(engine, item, project, st, since=since, limits=limits)
+                prompt = await build_prompt(engine, item, project, st, since=since, limits=limits, employee=employee)
+            if employee and (interrupted or (follow_up and session)):  # the other prompts hold them as artifacts
+                prompt += approvals.report_prompt(await approvals.report(s, item_id=item.id))
             wants_files = st.scope and project.scope_check
             spec = TaskCreate(
                 prompt=prompt,
+                employee=employee
+                and toolbox.reference(project.slug, employee, ActionOrigin(item_id=item.id, step=item.version)),
                 workspace_key=item.id,
                 resume_session=interrupted or session,
                 verify_command=project.verify_command if st.verify else None,
@@ -396,7 +411,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
         run.context_tokens, run.failed_tools = info.context_tokens, info.failed_tools
         s.add(Artifact(item_id=item.id, run_id=run.id, name="error" if failed else st.agent, content=content))
         if info.status == TaskStatus.succeeded:
-            await memory.propose(s, project.id, item.id, st.agent, out.get("notes"))
+            await memory.propose(s, project.id, item.id, st.agent, out.get("notes"), item.employee_id)
             if issues := harness_issues(out.get("harness_issues")):
                 log.warning("item %s: %s reports harness problems: %s", item.id, st.agent, issues)
                 s.add(Artifact(item_id=item.id, run_id=run.id, name=HARNESS_ISSUES, content=f"{st.agent}:\n{issues}"))
@@ -481,7 +496,13 @@ def limits_note(st: State, state: str, max_turns: int, budget_usd: float | None)
 
 
 async def build_prompt(
-    engine: Engine, item: WorkItem, project: Project, st: State, since: Run | None = None, limits: str = ""
+    engine: Engine,
+    item: WorkItem,
+    project: Project,
+    st: State,
+    since: Run | None = None,
+    limits: str = "",
+    employee: Employee | None = None,
 ) -> str:
     """`since` is the role's previous run when its session is resumed: the session already holds
     what came before it, so only the artifacts produced after it are added (its own result is
@@ -499,9 +520,12 @@ async def build_prompt(
         prompt = Template(RESUMED).safe_substitute(fields, role=st.agent) + limits + UNTRUSTED
     else:
         template = (settings.prompts_dir / f"{st.agent}.md").read_text()
-        prompt = Template(template).safe_substitute(fields) + limits
+        if employee:
+            prompt = employees.render_prompt(template, employee, project.slug) + limits
+        else:
+            prompt = Template(template).safe_substitute(fields) + limits
         async with engine.db.session() as s:
-            prompt += await memory.render(s, project.id)
+            prompt += await memory.render(s, project.id, item.employee_id)
         prompt += UNTRUSTED + Template(TASK).safe_substitute(fields)
     rows = [a for a in (await latest_artifact_rows(engine, item.id)).values() if a.name not in HIDDEN]
     if since:
@@ -542,7 +566,9 @@ async def latest_artifact_rows(engine: Engine, item_id: str) -> dict[str, Artifa
     # An error is only news until something else is produced after it; a retry that
     # succeeded has fixed it, and later steps must not review a problem that is gone.
     # Human comments are not progress: a retry comment must not hide the error it answers.
-    last = next((a for a in reversed(rows) if not a.name.startswith("human:")), None)
+    # Neither is a decision on an action the employee had proposed before.
+    aside = ("human:", approvals.ARTIFACT_PREFIX)
+    last = next((a for a in reversed(rows) if not a.name.startswith(aside)), None)
     if last and last.name != "error":
         latest.pop("error", None)
     return latest

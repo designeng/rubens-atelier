@@ -49,6 +49,8 @@ def strict_schema(schema: Any) -> Any:
 
 def unsupported(spec: TaskCreate) -> str | None:
     """Limits Codex can't honour. Running anyway would give the agent more than was asked for."""
+    if spec.employee:
+        return "employees run on Claude Code only: Codex runs get no connectors and always have a shell"
     if settings.bash_allowed_commands:
         return "HARNESS_BASH_ALLOWED_COMMANDS is set, and Codex can't limit commands to those prefixes"
     if spec.allowed_tools is not None:

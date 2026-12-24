@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useBoardStore } from "../composables/useBoard";
+import { budgetValue } from "../format";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 
@@ -11,7 +12,7 @@ const verify = ref("");
 const autoMerge = ref(false);
 const mergeWithoutCi = ref(false);
 const scopeCheck = ref(true);
-const budget = ref("");
+const budget = ref<string | number>("");
 const err = ref("");
 const busy = ref(false);
 
@@ -43,7 +44,7 @@ async function save() {
       auto_merge: autoMerge.value,
       merge_without_ci: mergeWithoutCi.value,
       scope_check: scopeCheck.value,
-      budget_usd: budget.value.trim() === "" ? null : Number(budget.value),
+      budget_usd: budgetValue(budget.value),
     });
     dlg.value?.close();
   } catch (e) {
@@ -59,7 +60,7 @@ defineExpose({ open });
 <template>
   <AppDialog ref="dlg" title="Project settings" size="md">
     <p v-if="project" class="muted proj">
-      <b>{{ project.slug }}</b> · <a :href="`https://github.com/${project.repo}`" target="_blank" rel="noopener">{{ project.repo }}</a>
+      <b>{{ project.slug }}</b> · <span v-if="!project.repo">no repository</span><a v-else :href="`https://github.com/${project.repo}`" target="_blank" rel="noopener">{{ project.repo }}</a>
     </p>
     <form id="settingsForm" @submit.prevent="save">
       <Field label="Base branch" for="sBase" hint="Empty: the repository's default branch. Applies to new stories only.">

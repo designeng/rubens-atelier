@@ -1,7 +1,7 @@
 import base64
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +56,17 @@ class Settings(BaseSettings):
     # Channels that write to people about the same events (JSON list; see app/channels/): "whatsapp",
     # "telegram" or a dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
     notify_channels: list[str] = []
+    # Connectors virtual employees may be given (JSON list; see app/connectors/): "knowledge", "mail"
+    # or a dotted module of your own. Each reads its own HARNESS_<NAME>_* settings.
+    connectors: list[str] = []
+    # An action an employee proposed can be approved for this long.
+    action_ttl_hours: float = Field(default=24, gt=0)
+    # Chats with virtual employees (python -m app.chat): turns at once, on top of max_agents, and what
+    # one turn may take.
+    chat_max_agents: int = 2
+    chat_max_turns: int = 20
+    chat_max_budget_usd: float = 1.0
+    chat_timeout_seconds: int = 600
     # Bearer token for the HTTP API. Empty = only requests from this machine (loopback client,
     # loopback Host, no foreign Origin) are accepted: enough for local dev, set it anywhere else.
     api_token: str = ""

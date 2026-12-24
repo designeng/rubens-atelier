@@ -5,7 +5,7 @@ export type Kind = "epic" | "story" | "task";
 
 export interface ProjectIn {
   slug: string;
-  repo: string;
+  repo?: string | null; // null: no repository, only virtual employees work here
   base_branch?: string | null;
   verify_command?: string | null;
   installation_id?: number | null;
@@ -28,7 +28,7 @@ export interface ProjectPatch {
 export interface ProjectOut {
   id: string;
   slug: string;
-  repo: string;
+  repo: string | null; // null: no repository, only virtual employees work here
   base_branch: string | null;
   verify_command: string | null;
   installation_id: number | null;
@@ -51,6 +51,7 @@ export interface ItemIn {
   budget_usd?: number | null;
   blocked_by?: string[];
   start?: boolean;
+  employee?: string | null; // slug of the virtual employee to do it
 }
 
 // PATCH /items/{id}: fields left out stay as they are; model null goes back to the default.
@@ -372,4 +373,133 @@ export interface PruneResult {
 export interface WorkspaceQueued {
   queued: string[];
   phase: WorkspacePhase;
+}
+
+// Virtual employees: app/employees.py, app/approvals_api.py, app/chat/api.py, app/schedules.py.
+
+export type Permissions = Record<string, "approve" | "deny">;
+
+export interface EmployeeIn {
+  slug: string;
+  name: string;
+  role: string;
+  instructions: string;
+  connectors: string[];
+  permissions: Permissions;
+  model: string | null;
+}
+
+// PATCH /employees/{id}: fields left out stay as they are.
+export type EmployeePatch = Partial<Omit<EmployeeIn, "slug">> & { active?: boolean };
+
+export interface EmployeeOut extends EmployeeIn {
+  id: string;
+  project_id: string;
+  active: boolean;
+  created_at: string;
+}
+
+export interface EmployeeOptions {
+  roles: string[];
+  // `writes`: the tools that change things, as `permissions` name them.
+  connectors: { name: string; tools: Record<string, string>; writes: string[] }[];
+}
+
+export type ActionStatus =
+  | "pending"
+  | "approved"
+  | "executing"
+  | "done"
+  | "failed"
+  | "unknown"
+  | "rejected"
+  | "expired"
+  | "withdrawn";
+
+export interface ReceiptOut {
+  source: "response" | "lookup" | "person"; // how it is known that the action took effect
+  by: string | null;
+  ref: string | null; // what was created or changed, as the outside system names it
+  version: string | null;
+  exact: boolean; // false: it fits the action, but may be somebody else's change
+  text: string;
+  observed_at: string;
+}
+
+export interface ActionOut {
+  id: string;
+  employee: string;
+  item_id: string | null;
+  conversation_id: string | null;
+  connector: string;
+  tool: string;
+  shown: [string, string][]; // the arguments as text, hidden characters spelled out
+  digest: string; // approving takes it as proof of which arguments were seen
+  status: ActionStatus;
+  created_at: string;
+  expires_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  comment: string | null;
+  finished_at: string | null;
+  result: string | null;
+  resolved_by: string | null;
+  receipts: ReceiptOut[];
+}
+
+export interface InviteOut {
+  command: string;
+  url: string | null; // null until the bot has run
+  expires_at: string;
+}
+
+export interface ConversationOut {
+  id: string;
+  employee: string;
+  contact: string;
+  channel: string;
+  active: boolean;
+  created_at: string;
+  last_message_at: string | null;
+}
+
+export interface MessageOut {
+  id: number;
+  direction: "in" | "out";
+  text: string;
+  action_id: string | null;
+  cost_usd: number | null;
+  error: string | null;
+  created_at: string;
+  handled_at: string | null;
+}
+
+export interface ScheduleIn {
+  employee: string;
+  title: string;
+  body: string;
+  time?: string; // HH:MM, recurring
+  weekdays?: number[]; // 0 is Monday
+  at?: string; // or once, ISO 8601
+  timezone: string;
+  conversation_id: string | null;
+  budget_usd: number;
+}
+
+export interface ScheduleOut {
+  id: string;
+  employee_id: string;
+  conversation_id: string | null;
+  title: string;
+  body: string;
+  time: string | null;
+  weekdays: number[];
+  at: string | null;
+  timezone: string;
+  budget_usd: number;
+  active: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_item_id: string | null;
+  last_note: string | null;
 }

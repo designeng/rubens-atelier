@@ -61,6 +61,7 @@ export function useBoard() {
   const doneLimit = ref(DONE_PAGE);
   const doneTotal = ref(0);
   const proposedNotes = ref(0); // agents' notes waiting for review in the project's memory
+  const pendingActions = ref(0); // what virtual employees proposed and a person has to approve or check
   const scheduler = ref<SchedulerStatus | null>(null);
   const sandboxProblem = ref(""); // why the worker's Bash sandbox can't start; empty when it can
   const openItemId = ref<string | null>(null);
@@ -98,11 +99,12 @@ export function useBoard() {
       board.value = null;
       return;
     }
-    const { board: b, doneTotal: total, proposedNotes: proposed } = await api.getBoard(current, doneLimit.value);
+    const res = await api.getBoard(current, doneLimit.value);
     if (slug.value !== current) return;
-    board.value = b;
-    doneTotal.value = total;
-    proposedNotes.value = proposed;
+    board.value = res.board;
+    doneTotal.value = res.doneTotal;
+    proposedNotes.value = res.proposedNotes;
+    pendingActions.value = res.pendingActions;
     const id = openItemId.value;
     if (id) {
       const it = await api.getItem(id);
@@ -175,6 +177,7 @@ export function useBoard() {
     slug.value = value;
     doneLimit.value = DONE_PAGE;
     proposedNotes.value = 0;
+    pendingActions.value = 0;
     storage.set("project", value);
     openItemId.value = null;
     item.value = null;
@@ -338,6 +341,7 @@ export function useBoard() {
     board,
     doneTotal,
     proposedNotes,
+    pendingActions,
     doneLimit,
     scheduler,
     sandboxProblem,

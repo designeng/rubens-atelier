@@ -14,7 +14,7 @@ from celery import Celery
 from celery.signals import worker_process_init, worker_ready, worker_shutdown
 from redis.asyncio import Redis
 
-from . import notify
+from . import notify, toolbox
 from .config import settings
 from .worker_heartbeat import Heartbeat
 
@@ -40,6 +40,8 @@ celery_app.conf.update(
         "reconcile-steps": {"task": "harness.reconcile", "schedule": 60},
         # Picks up slots freed by crashed steps and windows that reset since the last dispatch.
         "dispatch": {"task": "harness.dispatch", "schedule": 15},
+        "sweep-actions": {"task": "harness.sweep_actions", "schedule": 15},
+        "run-schedules": {"task": "harness.run_schedules", "schedule": 15},
         # With webhooks on, GitHub events trigger the checks and polling is only a fallback.
         "poll-checks": {
             "task": "harness.poll_checks",
@@ -71,7 +73,7 @@ def _scrub_secrets(**_):
         "HARNESS_GITHUB_APP_PRIVATE_KEY",
         "HARNESS_NOTIFY_WEBHOOK_URL",
         "HARNESS_NOTIFY_WEBHOOK_SECRET",
-        *(name for c in notify.plugins for name in c.secret_env),
+        *(name for c in (*notify.plugins, *toolbox.plugins.values()) for name in c.secret_env),
     ):
         os.environ.pop(name, None)
 
@@ -227,6 +229,38 @@ def reconcile() -> list[str]:
 @celery_app.task(name="harness.dispatch")
 def dispatch() -> list[str]:
     return asyncio.run(_with_engine(lambda engine, _store: engine.scheduler.dispatch()))
+
+
+@celery_app.task(name="harness.run_employee_action", time_limit=300)
+def run_employee_action(action_id: str) -> bool:
+    """An employee's action a person has approved. A redelivery after a crash runs nothing: the
+    action isn't `approved` any more, and `sweep_actions` hands it to a person."""
+    return asyncio.run(_with_engine(lambda engine, _store: toolbox.execute(engine.db, action_id)))
+
+
+@celery_app.task(name="harness.sweep_actions")
+def sweep_actions() -> list[str]:
+    """Expire employees' actions, give up the ones that died half-way (unless it can be looked up
+    what became of them), run the ones that got lost."""
+    from . import approvals
+
+    async def run(engine, _store):
+        lost = await approvals.sweep(engine.db)
+        await toolbox.recheck(engine.db)
+        return lost
+
+    lost = asyncio.run(_with_engine(run))
+    for action_id in lost:
+        run_employee_action.apply_async(args=[action_id])
+    return lost
+
+
+@celery_app.task(name="harness.run_schedules")
+def run_schedules() -> list[str]:
+    """Give employees the work that is due (see app/schedules.py)."""
+    from . import schedules
+
+    return asyncio.run(_with_engine(lambda engine, _store: schedules.tick(engine)))
 
 
 @celery_app.task(name="harness.poll_checks")

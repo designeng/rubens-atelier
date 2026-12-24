@@ -71,6 +71,16 @@ services:
     <<: *app
     command: ["celery", "-A", "app.celery_app", "beat", "-l", "info", "-s", "/tmp/celerybeat-schedule"]
 
+  # Telegram bot of the virtual employees: docker compose --profile chat up -d
+  chat:
+    <<: *app
+    profiles: [chat]
+    command: ["python", "-m", "app.chat"]
+    restart: unless-stopped
+    volumes: [workspaces:/workspaces]
+    # Approved actions being carried out get to finish.
+    stop_grace_period: 45s
+
 volumes:
   redis-data:
   pg-data:
