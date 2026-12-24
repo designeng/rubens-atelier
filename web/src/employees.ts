@@ -18,6 +18,10 @@ export const ACTION_LABEL: Record<ActionStatus, { label: string; tone: "" | "ok"
 /** Whether a person has to do something about the action. */
 export const needsDecision = (a: Pick<ActionOut, "status">): boolean => a.status === "pending" || a.status === "unknown";
 
+/** The actions of one task that still wait for a person. Accepting the task's result decides none of them. */
+export const unsettledActions = (itemId: string, actions: ActionOut[]): ActionOut[] =>
+  actions.filter((a) => a.item_id === itemId && needsDecision(a));
+
 /** What a receipt proves and how, on one line. */
 export function receiptText(r: Pick<ReceiptOut, "source" | "by" | "ref" | "version" | "exact">): string {
   const how = { response: "confirmed by the system's answer", lookup: "found by a later check", person: `recorded by ${r.by ?? "a person"}` };
