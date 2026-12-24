@@ -7,7 +7,7 @@ import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
 
 const props = defineProps<{ employees: EmployeeOut[]; conversations: ConversationOut[] }>();
-const emit = defineEmits<{ error: [text: string]; leave: [] }>();
+const emit = defineEmits<{ error: [text: string] }>();
 const b = useBoardStore();
 const schedules = ref<ScheduleOut[]>([]);
 const loaded = ref(false);
@@ -96,7 +96,7 @@ function remove(s: ScheduleOut) {
         <span v-if="s.next_run_at">Next: {{ dateTime(s.next_run_at) }}. </span>
         <span v-if="s.last_run_at">
           Last: {{ dateTime(s.last_run_at) }}<template v-if="s.last_item_id">
-            (<a :href="itemHash(s.last_item_id, 'overview', b.slug.value)" @click="emit('leave')">task</a>)</template
+            (<a class="item-link" :href="itemHash(s.last_item_id, 'overview', b.slug.value, b.view.value)">task</a>)</template
           >.
         </span>
         <span v-if="s.last_note" class="skipped">Skipped: {{ s.last_note }}.</span>

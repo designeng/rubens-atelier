@@ -94,6 +94,7 @@ export interface ItemOut {
   kind: string;
   title: string;
   workflow: string;
+  employee_id?: string | null; // the virtual employee who does it; null: coding agents
   state: string | null;
   version: number;
   branch: string | null;

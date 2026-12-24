@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boardHash, canShowMoreDone, DONE_PAGE, itemHash, MAX_DONE, parseHash } from "../composables/useBoard";
+import { boardHash, canShowMoreDone, DONE_PAGE, itemHash, MAX_DONE, parseHash, parseView } from "../composables/useBoard";
 
 describe("canShowMoreDone", () => {
   it("offers more while some done items are hidden", () => {
@@ -12,6 +12,20 @@ describe("canShowMoreDone", () => {
 
   it("does not once the server maximum is reached, however many are left", () => {
     expect(canShowMoreDone(MAX_DONE + 100, MAX_DONE, MAX_DONE)).toBe(false);
+  });
+});
+
+describe("view hash", () => {
+  it("keeps the screen next to the open story", () => {
+    const hash = itemHash("abc", "runs", "foo", "employees");
+    expect(hash).toBe("#project=foo&view=employees&item=abc&tab=runs");
+    expect(parseView(hash)).toBe("employees");
+    expect(parseHash(hash)).toEqual({ project: "foo", item: "abc", tab: "runs" });
+  });
+
+  it("is the tasks board by default", () => {
+    expect(boardHash({ project: "foo", view: "tasks" })).toBe("#project=foo");
+    expect([parseView("#project=foo"), parseView("#view=nope")]).toEqual(["tasks", "tasks"]);
   });
 });
 

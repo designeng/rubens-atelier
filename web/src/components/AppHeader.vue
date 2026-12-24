@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useBoardStore } from "../composables/useBoard";
+import { boardHash, useBoardStore } from "../composables/useBoard";
 import { overBudget, spendText } from "../format";
 import { loadTheme, saveTheme, THEMES, type Theme } from "../theme";
 import { toasts } from "../toasts";
 import Icon from "./ui/Icon.vue";
 import Popover from "./ui/Popover.vue";
 
-const emit = defineEmits<{ settings: []; memory: []; employees: []; workspaces: []; github: []; telegram: []; "new-project": []; "new-item": []; token: [] }>();
+const emit = defineEmits<{ settings: []; memory: []; workspaces: []; github: []; telegram: []; "new-project": []; "new-item": []; token: [] }>();
 const b = useBoardStore();
 const theme = ref<Theme>(loadTheme());
 
@@ -113,26 +113,28 @@ async function importIssues() {
         <Icon name="book" /> Project memory…
         <span v-if="b.proposedNotes.value" class="hint">{{ b.proposedNotes.value }} to review</span>
       </button>
-      <button type="button" class="menu-item" role="menuitem" :disabled="!b.slug.value" @click="emit('employees')">
-        <Icon name="users" /> Virtual employees…
-        <span v-if="b.pendingActions.value" class="hint">{{ b.pendingActions.value }} to decide</span>
-      </button>
       <button type="button" class="menu-item" role="menuitem" @click="emit('new-project')"><Icon name="plus" /> New project…</button>
     </Popover>
 
-    <span class="spacer"></span>
-
-    <button
-      v-if="b.pendingActions.value"
-      type="button"
-      class="btn sm chip-btn warn"
-      :title="`Virtual employees of ${b.slug.value} proposed actions; they wait for your decision`"
-      @click="emit('employees')"
-    >
-      <Icon name="users" :size="14" /> {{ b.pendingActions.value }}<span class="wide-only">
-        {{ b.pendingActions.value === 1 ? "action" : "actions" }} to decide</span
+    <nav v-if="b.slug.value" class="views" aria-label="Screens">
+      <a :href="boardHash({ project: b.slug.value })" :aria-current="b.view.value === 'tasks' ? 'page' : undefined" @click.exact.prevent="b.setView('tasks')">Tasks</a>
+      <a
+        :href="boardHash({ project: b.slug.value, view: 'employees' })"
+        :aria-current="b.view.value !== 'tasks' ? 'page' : undefined"
+        @click.exact.prevent="b.setView('employees')"
+        >Employees</a
       >
-    </button>
+      <a
+        v-if="b.pendingActions.value"
+        class="decide"
+        :href="boardHash({ project: b.slug.value, view: 'actions' })"
+        :title="`Virtual employees of ${b.slug.value} proposed actions; they wait for your decision`"
+        @click.exact.prevent="b.setView('actions')"
+        >{{ b.pendingActions.value }} to decide</a
+      >
+    </nav>
+
+    <span class="spacer"></span>
 
     <button
       v-if="b.proposedNotes.value"
@@ -315,6 +317,38 @@ async function importIssues() {
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
+.views {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.views a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 var(--s3);
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.views a:hover {
+  color: var(--text);
+}
+.views a[aria-current] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--e1);
+}
+.views a.decide {
+  color: var(--warn);
+  background: var(--warn-subtle);
+}
 :deep(.capacity-btn) {
   gap: 6px;
   font-weight: 400;
@@ -406,7 +440,7 @@ kbd {
     min-width: 0;
   }
 }
-/* Two rows on phones: brand and icon actions on top, project, capacity and New story under them. */
+/* Three rows on phones: brand and icon actions, then project, capacity and New story, then the screens. */
 @media (max-width: 767px) {
   .topbar {
     flex-wrap: wrap;
@@ -445,6 +479,14 @@ kbd {
   }
   .new {
     order: 5;
+  }
+  .views {
+    order: 6;
+    flex: 1 0 100%;
+  }
+  .views a {
+    flex: 1;
+    min-height: 36px;
   }
 }
 </style>

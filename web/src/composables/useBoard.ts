@@ -3,6 +3,7 @@ import { ApiError, createClient, storage } from "../api/client";
 import { toasts } from "../toasts";
 import type {
   Board,
+  EmployeeOut,
   GithubApp,
   ImportResult,
   ItemDetail,
@@ -25,9 +26,20 @@ export const canShowMoreDone = (total: number, shown: number, limit: number): bo
   total > shown && limit < MAX_DONE;
 const NO_GITHUB: GithubApp = { configured: false, install_url: null, installations: [] };
 
-// The project, the open story and its drawer tab live in the URL hash ("#project=<slug>&item=<id>&tab=runs") so they can be shared as a link.
+// The project, the screen, the open story and its drawer tab live in the URL hash
+// ("#project=<slug>&view=employees&item=<id>&tab=runs") so they can be shared as a link.
 export type ItemTab = "overview" | "runs" | "workspace";
 const TABS: ItemTab[] = ["overview", "runs", "workspace"];
+
+// Without a view it is the board of tasks; the others are the sections of the Employees screen.
+export type EmployeesView = "employees" | "actions" | "chats" | "schedules";
+export type View = "tasks" | EmployeesView;
+const VIEWS: string[] = ["employees", "actions", "chats", "schedules"] satisfies EmployeesView[];
+
+export function parseView(hash: string): View {
+  const view = new URLSearchParams(hash.replace(/^#/, "")).get("view");
+  return view && VIEWS.includes(view) ? (view as EmployeesView) : "tasks";
+}
 
 export function parseHash(hash: string): { project: string | null; item: string | null; tab: ItemTab } {
   const q = new URLSearchParams(hash.replace(/^#/, ""));
@@ -39,17 +51,18 @@ export function parseHash(hash: string): { project: string | null; item: string 
   };
 }
 
-/** The hash for a board link; the overview tab is left out, and so is anything not given. */
-export function boardHash(parts: { project?: string | null; item?: string | null; tab?: ItemTab }): string {
+/** The hash for a board link; the tasks view and the overview tab are left out, and so is anything not given. */
+export function boardHash(parts: { project?: string | null; view?: View; item?: string | null; tab?: ItemTab }): string {
   const q: string[] = [];
   if (parts.project) q.push(`project=${encodeURIComponent(parts.project)}`);
+  if (parts.view && parts.view !== "tasks") q.push(`view=${parts.view}`);
   if (parts.item) q.push(`item=${encodeURIComponent(parts.item)}`);
   if (parts.item && parts.tab && parts.tab !== "overview") q.push(`tab=${parts.tab}`);
   return q.length ? `#${q.join("&")}` : "";
 }
 
-export function itemHash(id: string, tab: ItemTab = "overview", project?: string | null): string {
-  return boardHash({ project, item: id, tab });
+export function itemHash(id: string, tab: ItemTab = "overview", project?: string | null, view?: View): string {
+  return boardHash({ project, view, item: id, tab });
 }
 
 /** Board state and actions; App.vue creates it once and provides it to the components. */
@@ -62,6 +75,8 @@ export function useBoard() {
   const doneTotal = ref(0);
   const proposedNotes = ref(0); // agents' notes waiting for review in the project's memory
   const pendingActions = ref(0); // what virtual employees proposed and a person has to approve or check
+  const employees = ref<EmployeeOut[]>([]); // the project's virtual employees, inactive ones too
+  const view = ref<View>(parseView(location.hash));
   const scheduler = ref<SchedulerStatus | null>(null);
   const sandboxProblem = ref(""); // why the worker's Bash sandbox can't start; empty when it can
   const openItemId = ref<string | null>(null);
@@ -105,6 +120,9 @@ export function useBoard() {
     doneTotal.value = res.doneTotal;
     proposedNotes.value = res.proposedNotes;
     pendingActions.value = res.pendingActions;
+    const people = await api.listEmployees(current);
+    if (slug.value !== current) return;
+    employees.value = people;
     const id = openItemId.value;
     if (id) {
       const it = await api.getItem(id);
@@ -149,7 +167,7 @@ export function useBoard() {
     await refresh();
     if (slug.value && parseHash(location.hash).project !== slug.value) {
       const { item: id, tab } = parseHash(location.hash);
-      history.replaceState(null, "", boardHash({ project: slug.value, item: id, tab }));
+      history.replaceState(null, "", boardHash({ project: slug.value, view: view.value, item: id, tab }));
     }
     syncFromHash();
   }
@@ -167,7 +185,7 @@ export function useBoard() {
 
   function selectProject(value: string): void {
     switchProject(value);
-    const hash = boardHash({ project: value });
+    const hash = boardHash({ project: value, view: view.value });
     if (location.hash !== hash) history.pushState(null, "", hash);
     refresh().catch(fail);
   }
@@ -178,6 +196,8 @@ export function useBoard() {
     doneLimit.value = DONE_PAGE;
     proposedNotes.value = 0;
     pendingActions.value = 0;
+    employees.value = [];
+    board.value = null; // or the old project's tasks would show under the new name
     storage.set("project", value);
     openItemId.value = null;
     item.value = null;
@@ -189,6 +209,7 @@ export function useBoard() {
   function syncFromHash(): void {
     const { project, item: id, tab } = parseHash(location.hash);
     itemTab.value = tab;
+    view.value = parseView(location.hash);
     if (project && project !== slug.value && projects.value.some((p) => p.slug === project)) {
       switchProject(project);
       refresh().catch(fail);
@@ -199,7 +220,7 @@ export function useBoard() {
   }
 
   async function openItem(id: string, tab: ItemTab = "overview"): Promise<void> {
-    if (hashId() !== id) history.pushState(null, "", itemHash(id, tab, slug.value));
+    if (hashId() !== id) history.pushState(null, "", itemHash(id, tab, slug.value, view.value));
     itemTab.value = tab;
     openItemId.value = id;
     const it = await api.getItem(id);
@@ -207,7 +228,7 @@ export function useBoard() {
   }
 
   function closeItem(): void {
-    if (hashId()) history.pushState(null, "", boardHash({ project: slug.value }));
+    if (hashId()) history.pushState(null, "", boardHash({ project: slug.value, view: view.value }));
     openItemId.value = null;
     item.value = null;
   }
@@ -215,7 +236,16 @@ export function useBoard() {
   // Switching tabs replaces the history entry: back closes the story rather than stepping through tabs.
   function setItemTab(tab: ItemTab): void {
     itemTab.value = tab;
-    if (openItemId.value) history.replaceState(null, "", itemHash(openItemId.value, tab, slug.value));
+    if (openItemId.value) history.replaceState(null, "", itemHash(openItemId.value, tab, slug.value, view.value));
+  }
+
+  // Tasks or a section of the Employees screen; an open story closes, back returns to it.
+  function setView(value: View): void {
+    if (value === view.value && !openItemId.value) return;
+    view.value = value;
+    openItemId.value = null;
+    item.value = null;
+    history.pushState(null, "", boardHash({ project: slug.value, view: value }) || "#");
   }
 
   function showMoreDone(): void {
@@ -300,7 +330,7 @@ export function useBoard() {
   const onDocClick = (e: MouseEvent) => {
     if (!openItemId.value) return;
     const t = e.target as Element | null;
-    if (t && t.isConnected && !t.closest("#detail, .card, dialog, header, .toasts")) closeItem();
+    if (t && t.isConnected && !t.closest("#detail, .card, .item-link, dialog, header, .toasts")) closeItem();
   };
   const onFocus = () => refreshGithub(); // back from github.com after installing the app
   // A hidden tab doesn't poll; coming back refreshes at once.
@@ -342,6 +372,9 @@ export function useBoard() {
     doneTotal,
     proposedNotes,
     pendingActions,
+    employees,
+    view,
+    setView,
     doneLimit,
     scheduler,
     sandboxProblem,

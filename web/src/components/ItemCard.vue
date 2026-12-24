@@ -19,6 +19,7 @@ const state = computed(() => {
   if (!s || COLUMN_STATES.has(s) || props.item.progress) return null;
   return s;
 });
+const employee = computed(() => b.employees.value.find((e) => e.id === props.item.employee_id)?.name);
 const urgency = computed(() => (props.item.priority > 0 ? urgencyLabel(props.item.priority) : null));
 </script>
 
@@ -37,6 +38,7 @@ const urgency = computed(() => (props.item.priority > 0 ? urgencyLabel(props.ite
       <button type="button" class="open" @click="emit('open')">{{ item.title }}</button>
     </h3>
     <div class="meta">
+      <span v-if="employee" class="who" title="The virtual employee who does it"><Icon name="users" :size="13" /> {{ employee }}</span>
       <span v-if="item.kind !== 'story'">{{ item.kind }}</span>
       <span v-if="state" class="mono">{{ state }}</span>
       <span v-if="item.issue">#{{ item.issue }}</span>
@@ -168,6 +170,11 @@ const urgency = computed(() => (props.item.priority > 0 ? urgencyLabel(props.ite
   font-weight: 500;
   text-decoration: none;
   color: var(--ok);
+}
+.who {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .pr:hover {
   text-decoration: underline;
