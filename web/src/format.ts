@@ -75,6 +75,9 @@ export function formatBytes(n: number): string {
 }
 
 // 1.5 -> "$1.50"
+/** A budget field's value for the API; empty means no limit. Vue makes a number of what is typed into type="number". */
+export const budgetValue = (field: string | number): number | null => (String(field).trim() === "" ? null : Number(field));
+
 export const formatUsd = (n: number): string => `$${n.toFixed(2)}`;
 
 // "$1.25 / $5.00" with a limit, "$1.25" without; null when nothing is spent and nothing is limited.
