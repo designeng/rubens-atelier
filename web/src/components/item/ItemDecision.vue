@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { ActionOut, ArtifactOut, Attention, RequestOut } from "../../api/types";
+import type { ArtifactOut, Attention, RequestOut } from "../../api/types";
 import { commentPrompt, decisionContext, missingText, optionClass, optionLabel } from "../../decisions";
 import { drafts } from "../../drafts";
-import { ACTION_LABEL, toolLabel } from "../../employees";
 import Icon from "../ui/Icon.vue";
 
 // What needs a person right now: the open request with its options, else the latest error.
@@ -15,8 +14,6 @@ const props = defineProps<{
   attention: Attention | null;
   artifacts: ArtifactOut[];
   busy: boolean;
-  unsettled: ActionOut[]; // the task's actions that still wait for a person
-  actionsHref: string;
 }>();
 const emit = defineEmits<{ answer: [request: RequestOut, option: string, comment: string] }>();
 
@@ -45,15 +42,7 @@ const mergeOnGithub = computed(() => (props.request?.options.includes("merged") 
       <!-- Long output scrolls in place, so the buttons stay in reach. -->
       <div class="context" tabindex="0" role="region" aria-labelledby="dContext">{{ context.text }}</div>
     </div>
-    <div v-if="unsettled.length" class="unsettled" role="alert">
-      <p><b>Accepting doesn't approve the employee's actions.</b> Nothing below is done by it:</p>
-      <ul>
-        <li v-for="a in unsettled" :key="a.id">
-          {{ toolLabel(a) }} · {{ ACTION_LABEL[a.status].label }}
-        </li>
-      </ul>
-      <a :href="actionsHref">Open Actions</a>
-    </div>
+    <slot name="actions" />
     <label for="dComment" class="sr-only">{{ commentPrompt(request.options) }}</label>
     <textarea
       id="dComment"
@@ -111,16 +100,6 @@ const mergeOnGithub = computed(() => (props.request?.options.includes("merged") 
 }
 .decision-q {
   margin: 0;
-}
-.unsettled {
-  padding: var(--s3);
-  background: var(--danger-subtle);
-  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
-  border-radius: var(--r-md);
-}
-.unsettled p,
-.unsettled ul {
-  margin: 0 0 var(--s2);
 }
 .context {
   max-height: min(260px, 35vh);

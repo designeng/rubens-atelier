@@ -38,7 +38,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Connector, Effect, Scope, Tool, ToolError
+from . import Connector, Effect, Original, Scope, Tool, ToolError
 
 SOCKET_TIMEOUT = 8  # seconds; a call takes a few round trips and has 30 seconds in all
 MARK_SECONDS = 4
@@ -46,6 +46,7 @@ MAX_HITS = 20
 MAX_SCAN = 500  # letters looked through for those an employee's rules let it see
 MAX_NEW = 50  # new letters looked at in one go, the rest wait for the next
 PAGE = 12_000  # characters of a letter per call
+MAX_ORIGINAL = 30_000  # characters of a letter shown to the person who approves a reply
 MAX_BYTES = 5_000_000  # the rest of a larger letter (its attachments, usually) isn't fetched
 HEADERS = (
     "FROM REPLY-TO TO SUBJECT DATE MESSAGE-ID REFERENCES AUTO-SUBMITTED PRECEDENCE LIST-ID LIST-UNSUBSCRIBE RETURN-PATH"
@@ -175,6 +176,7 @@ class Mail(Connector):
                 prepare=self.sign,
                 daily_limit=self.daily_limit,
                 shares_limit=("send",),
+                original=self.original,
             ),
             Tool(
                 name="send",
@@ -222,6 +224,18 @@ class Mail(Connector):
         if offset + PAGE < len(text):
             part += f"\n\n[{len(text) - offset - PAGE} more characters: read on with offset={offset + PAGE}]"
         return "\n".join([*head, "", part or "(no text)"])
+
+    async def original(self, scope: Scope, args: dict[str, Any]) -> Original:
+        """The letter a reply answers, as the mailbox has it now and the employee's rules let it be seen."""
+        self._allow(scope)
+        letter = await asyncio.to_thread(self._letter, args["id"], _rules(scope))
+        fields = [(h, str(letter[h])) for h in ("From", "Date", "Subject", "To") if letter[h]]
+        if names := [part.get_filename() or part.get_content_type() for part in letter.iter_attachments()]:
+            fields.append(("Attachments", ", ".join(names)))
+        text = _text(letter)
+        if len(text) > MAX_ORIGINAL:
+            text = f"{text[:MAX_ORIGINAL]}\n\n[{len(text) - MAX_ORIGINAL} more characters are not shown]"
+        return Original(fields, text or "(no text)")
 
     async def check_reply(self, scope: Scope, args: dict[str, Any]) -> None:
         self._allow(scope)

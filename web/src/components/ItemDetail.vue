@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { ActionOut, ArtifactOut, RequestOut } from "../api/types";
-import { boardHash, itemHash, useBoardStore, type ItemTab } from "../composables/useBoard";
+import type { ArtifactOut, RequestOut } from "../api/types";
+import { itemHash, useBoardStore, type ItemTab } from "../composables/useBoard";
 import { draftKey, drafts } from "../drafts";
-import { unsettledActions } from "../employees";
 import { blockerRef, blockerTitles, canCancel, canDelete, rerunReasons, stateLabel } from "../format";
 import { urgencyLabel } from "../urgency";
+import ItemActions from "./item/ItemActions.vue";
 import ItemArtifacts from "./item/ItemArtifacts.vue";
 import ItemDecision from "./item/ItemDecision.vue";
 import ItemEditForm from "./item/ItemEditForm.vue";
@@ -22,30 +22,6 @@ import Popover from "./ui/Popover.vue";
 const b = useBoardStore();
 const it = computed(() => b.item.value);
 const req = computed(() => it.value?.open_request ?? null);
-
-// What the employee proposed in this task and nobody has decided on, shown where its result is accepted.
-const unsettled = ref<ActionOut[]>([]);
-watch(
-  it, // replaced on every poll, so an approval made meanwhile takes the warning away
-  async (item) => {
-    if (!item?.employee_id || item.open_request?.state !== "accept") {
-      unsettled.value = [];
-      return;
-    }
-    if (unsettled.value.some((a) => a.item_id !== item.id)) unsettled.value = [];
-    const slug = b.slug.value;
-    try {
-      const lists = await Promise.all(
-        (["pending", "unknown"] as const).map((status) => b.api.listActions(slug, { status, limit: 500 })),
-      );
-      if (it.value?.id === item.id) unsettled.value = unsettledActions(item.id, lists.flat());
-    } catch {
-      // The board's own polling reports an API that is down; the last known warning stays.
-    }
-  },
-  { immediate: true },
-);
-const actionsHref = computed(() => boardHash({ project: b.slug.value, view: "actions" }));
 
 // Only the latest version of each artifact, in order of first appearance.
 const artifacts = computed(() => {
@@ -289,10 +265,12 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
           :attention="it.attention ?? null"
           :artifacts="it.artifacts"
           :busy="busy"
-          :unsettled="unsettled"
-          :actions-href="actionsHref"
           @answer="(request, option, comment) => run(() => answer(request, option, comment))"
-        />
+        >
+          <template #actions>
+            <ItemActions v-if="it.employee_id" :key="it.id" :item="it" :accepting="req?.state === 'accept'" />
+          </template>
+        </ItemDecision>
         <ItemNow
           v-if="it.progress"
           :item-id="it.id"

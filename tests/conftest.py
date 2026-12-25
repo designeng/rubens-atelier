@@ -157,3 +157,13 @@ def client(redis, db):
 
         app.state.actions_enqueue = actions_enqueue
         yield c
+
+
+@pytest.fixture
+def merge_trusted(monkeypatch):
+    """For tests about something else: an answer `merged` is taken without asking GitHub."""
+
+    async def trusted(*_):
+        pass
+
+    monkeypatch.setattr("app.board_api.items._check_merged", trusted)

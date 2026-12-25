@@ -12,7 +12,8 @@ from sqlalchemy import update
 from app import approvals, toolbox
 from app.connectors import Effect, Scope, ToolError
 from app.connectors.mail import Mail, MailRules, MailSettings, _parse, _utf7
-from app.db import Employee, EmployeeAction, utcnow
+from app.db import Employee, EmployeeAction, WorkItem, utcnow
+from app.models import ActionOrigin
 from tests.test_approvals import MailChat, Office, age, receipts, status
 
 OFFICE = Scope("office", "anna")
@@ -526,6 +527,46 @@ def test_the_rules_are_set_and_checked_over_the_api(client, mail):
     assert client.patch(url, json={"connectors": []}).json()["settings"] == made["settings"]
     assert client.patch(url, json={"settings": {"mail": {}}}).json()["settings"]["mail"]["allowed"] == []
     assert client.patch(url, json={"settings": None}).status_code == 422
+
+
+# The letter a reply answers, for the person who approves it
+
+
+async def test_the_answered_letter_can_be_read_before_approving(client, db, mail, server):
+    client.post("/projects", json={"slug": "office"})
+    anna = {"slug": "anna", "name": "Anna", "role": "support", "connectors": ["mail"]}
+    anna["permissions"] = {"mail.reply": "approve"}
+    client.post("/projects/office/employees", json=anna)
+    item = client.post("/projects/office/items", json={"title": "Reply", "employee": "anna", "start": True}).json()
+    async with db.session() as s:
+        version = (await s.get(WorkItem, item["id"])).version
+    origin = ActionOrigin(item_id=item["id"], step=version)
+    await approvals.propose(db, "office", "anna", origin, "mail", "reply", REPLY)
+    (action,) = client.get("/projects/office/actions").json()
+    assert action["has_original"] is True
+    url = f"/actions/{action['id']}/original"
+    found = client.get(url).json()
+    assert ["From", "Bob <bob@example.com>"] in found["fields"] and "How much is Basic?" in found["text"]
+    assert all(readonly for _, readonly in server.selected)  # reading marks nothing
+    assert client.get("/actions/nope/original").status_code == 404
+
+    server.letters[1] = LETTER.replace(b"How much", "\u202eHow much".encode())  # hidden characters are spelled out
+    assert "\u202e" not in client.get(url).json()["text"]
+
+    async with db.session() as s:  # the rules of now decide what may be read
+        await s.execute(update(Employee).values(settings={"mail": {"blocked": ["bob@example.com"]}}))
+        await s.commit()
+    assert client.get(url).status_code == 404
+
+    async with db.session() as s:
+        await s.execute(update(Employee).values(settings={}))
+        await s.commit()
+    server.password = "changed"
+    refused = client.get(url)
+    assert refused.status_code in (404, 502) and "abcd" not in refused.text
+    server.password = "abcdefgh"
+    server.letters.clear()
+    assert "no letter" in client.get(url).json()["detail"]
 
 
 # Settings

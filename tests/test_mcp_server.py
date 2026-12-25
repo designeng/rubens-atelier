@@ -10,6 +10,8 @@ from app.api import app
 from app.config import settings
 from app.db import Artifact
 
+pytestmark = pytest.mark.usefixtures("merge_trusted")
+
 
 @pytest.fixture
 def tools(client, monkeypatch):

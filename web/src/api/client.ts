@@ -22,6 +22,7 @@ import type {
   ProjectOut,
   ItemPatch,
   MessageOut,
+  OriginalOut,
   Models,
   NoteIn,
   NoteOut,
@@ -255,11 +256,12 @@ export function createClient(
     updateEmployee: (id: string, patch: EmployeePatch) => api<EmployeeOut>(`/employees/${seg(id)}`, "PATCH", patch),
     invite: (employeeId: string) => api<InviteOut>(`/employees/${seg(employeeId)}/invites`, "POST"),
     // The journal of employees' actions, newest first; `before` pages back.
-    listActions: (slug: string, f: { status?: ActionStatus; before?: string; limit?: number } = {}) => {
+    listActions: (slug: string, f: { status?: ActionStatus; item_id?: string; before?: string; limit?: number } = {}) => {
       const q = new URLSearchParams();
       for (const [k, v] of Object.entries(f)) if (v !== undefined) q.set(k, String(v));
       return api<ActionOut[]>(`/projects/${seg(slug)}/actions${q.size ? `?${q}` : ""}`);
     },
+    getOriginal: (id: string) => api<OriginalOut>(`/actions/${seg(id)}/original`),
     getAction: (id: string) => api<ActionOut>(`/actions/${seg(id)}`),
     approveAction: (id: string, digest: string, by: string) =>
       api<ActionOut>(`/actions/${seg(id)}/approve`, "POST", { digest, by }),

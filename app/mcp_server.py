@@ -506,7 +506,7 @@ async def delete_item(item_id: str) -> str:
 async def answer_request(request_id: str, option: str, comment: str = "") -> dict:
     """Answer an inbox request with one of its `options`. The comment becomes an artifact the next
     agent reads (e.g. the clarification the planner asked for, or what to change). `answered` and
-    `rework` are refused without one."""
+    `rework` are refused without one, `merged` until GitHub says the PR is merged."""
     return await _call("POST", f"/requests/{request_id}/answer", json={"option": option, "comment": comment})
 
 
