@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import approvals, github_app
 from ..budget import forecast, project_spending
+from ..auth import SignedIn
 from ..config import settings
 from ..db import Employee, EmployeeAction, HumanRequest, ItemEvent, Note, Project, WorkItem, new_id
 from ..engine import BACKLOG, Engine, EngineError
@@ -192,7 +193,7 @@ async def update_project(slug: str, body: ProjectPatch, db: Db) -> ProjectOut:
 
 
 @router.post("/projects/{slug}/items", status_code=status.HTTP_201_CREATED)
-async def create_item(slug: str, body: ItemIn, db: Db, engine: Eng) -> ItemOut:
+async def create_item(slug: str, body: ItemIn, db: Db, engine: Eng, who: SignedIn) -> ItemOut:
     project = await _project(db, slug)
     try:
         engine.workflow(body.workflow)
@@ -208,14 +209,14 @@ async def create_item(slug: str, body: ItemIn, db: Db, engine: Eng) -> ItemOut:
         s.add(item)
         await s.commit()
     if body.start:
-        await engine.start(item.id)
+        await engine.start(item.id, who or "user")
     elif body.auto_start:
         await engine.start_when_ready([item.id])
     return await _get_item_out(db, engine, item.id)
 
 
 @router.post("/projects/{slug}/plan", status_code=status.HTTP_201_CREATED)
-async def create_plan(slug: str, body: PlanIn, db: Db, engine: Eng) -> PlanOut:
+async def create_plan(slug: str, body: PlanIn, db: Db, engine: Eng, who: SignedIn) -> PlanOut:
     """Create an epic (optional) and its items in one go. An item's `blocked_by` names items of the
     plan by `key`, or existing items of the project by id; items without a `parent_id` go under the
     epic. All or nothing: a bad reference, a cycle or a `start` that would be refused stores nothing.
@@ -263,7 +264,7 @@ async def create_plan(slug: str, body: PlanIn, db: Db, engine: Eng) -> PlanOut:
 
     for spec in body.items:
         if spec.start:
-            await engine.start(ids[spec.key])
+            await engine.start(ids[spec.key], who or "user")
     await engine.start_when_ready(ids[spec.key] for spec in body.items if spec.auto_start and not spec.start)
     return PlanOut(
         epic=await _get_item_out(db, engine, epic.id) if epic else None,

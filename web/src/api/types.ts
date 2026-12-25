@@ -550,3 +550,9 @@ export interface OriginalOut {
   fields: [string, string][];
   text: string;
 }
+
+/** GitHub sign-in: `login_url` is null when the server has none, `user` is who is signed in. */
+export interface Me {
+  login_url: string | null;
+  user: string | null;
+}

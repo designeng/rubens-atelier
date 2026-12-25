@@ -22,6 +22,7 @@ import type {
   ProjectIn,
   ProjectOut,
   ItemPatch,
+  Me,
   MessageOut,
   OriginalOut,
   Models,
@@ -210,6 +211,8 @@ export function createClient(
   }
 
   return {
+    me: () => api<Me>("/auth/me"),
+    logout: () => api<void>("/auth/logout", "POST"),
     listModels: () => api<Models>("/models"),
     listProjects: () => api<ProjectOut[]>("/projects"),
     createProject: (p: ProjectIn) => api<ProjectOut>("/projects", "POST", p),

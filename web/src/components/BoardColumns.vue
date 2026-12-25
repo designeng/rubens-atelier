@@ -12,6 +12,13 @@ import Icon from "./ui/Icon.vue";
 
 const emit = defineEmits<{ "new-project": []; "new-item": []; token: [] }>();
 
+// The server sends a refused sign-in back to the board with the reason in the address.
+const LOGIN_ERRORS: Record<string, string> = {
+  denied: "This GitHub account has no access to the board. Ask its owner to add your login.",
+  failed: "GitHub sign-in didn't work. Try again.",
+};
+const loginError = LOGIN_ERRORS[new URLSearchParams(globalThis.location?.search).get("login_error") ?? ""];
+
 const COLS: { col: Column; name: string; empty: string }[] = [
   { col: "backlog", name: "Backlog", empty: "Nothing waiting. New stories and imported issues land here." },
   { col: "working", name: "In progress", empty: "No agent is working right now." },
@@ -142,8 +149,16 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
     <div v-if="b.unauthorized.value" class="empty">
       <Icon name="key" :size="28" />
       <h2>Sign in to the board</h2>
-      <p>The API needs a token. Enter the server's <code>HARNESS_API_TOKEN</code>; it stays in this browser.</p>
-      <button type="button" class="btn primary" @click="emit('token')">Enter API token</button>
+      <template v-if="b.me.value.login_url">
+        <p v-if="loginError" class="err" role="alert">{{ loginError }}</p>
+        <p v-else>Sign in with the GitHub account that was given access to this board.</p>
+        <a class="btn primary" :href="b.me.value.login_url">Sign in with GitHub</a>
+        <button type="button" class="btn ghost" @click="emit('token')">Use an API token</button>
+      </template>
+      <template v-else>
+        <p>The API needs a token. Enter the server's <code>HARNESS_API_TOKEN</code>; it stays in this browser.</p>
+        <button type="button" class="btn primary" @click="emit('token')">Enter API token</button>
+      </template>
     </div>
     <div v-else-if="b.loaded.value && !b.slug.value" class="empty">
       <Icon name="folder" :size="28" />

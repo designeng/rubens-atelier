@@ -270,6 +270,9 @@ async function importIssues() {
       <button type="button" class="menu-item" role="menuitem" @click="emit('token')">
         <Icon name="key" /> API token… <span class="hint">{{ b.token.value ? "set" : "not set" }}</span>
       </button>
+      <button v-if="b.me.value.user" type="button" class="menu-item" role="menuitem" @click="b.logout()">
+        <Icon name="key" /> Sign out <span class="hint">{{ b.me.value.user }}</span>
+      </button>
       <div class="menu-sep" role="separator"></div>
       <div class="menu-label">Shortcuts</div>
       <div class="menu-item" aria-disabled="true"><kbd>N</kbd> New story <span class="hint">Esc closes a story</span></div>

@@ -75,6 +75,16 @@ class Settings(BaseSettings):
     # Bearer token for the HTTP API. Empty = only requests from this machine (loopback client,
     # loopback Host, no foreign Origin) are accepted: enough for local dev, set it anywhere else.
     api_token: str = ""
+    # Sign-in to the board with GitHub, next to the token: the client id and secret of the GitHub App
+    # (or of an OAuth app) whose callback URL is <public_url>/auth/github/callback. Empty = off. Only
+    # the allowed logins get in, and each of them may do everything.
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_allowed_users: list[str] = []
+    github_web_url: str = "https://github.com"
+    # Where people open the board: scheme and host.
+    public_url: str = "http://localhost:8000"
+    session_ttl_hours: float = Field(default=168, gt=0)
     # Where the MCP server (python -m app.mcp_server) reaches the HTTP API; it sends `api_token`.
     api_url: str = "http://localhost:8000"
     # Encrypts the secrets saved on the board (now: the Telegram bot token) in the database; 32 bytes in
@@ -171,6 +181,14 @@ class Settings(BaseSettings):
     mail_check_seconds: int = Field(default=60, ge=10)  # how often new mail is looked for, without a model
     # Default verify command for issue tasks when the request doesn't set one.
     issue_verify_command: str = ""
+
+    @model_validator(mode="after")
+    def _check_github_login(self) -> "Settings":
+        if self.github_client_id and not (self.github_client_secret and self.github_allowed_users):
+            raise ValueError(
+                "HARNESS_GITHUB_CLIENT_ID needs HARNESS_GITHUB_CLIENT_SECRET and HARNESS_GITHUB_ALLOWED_USERS"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_secrets_key(self) -> "Settings":

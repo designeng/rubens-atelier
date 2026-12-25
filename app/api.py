@@ -1,16 +1,12 @@
 import asyncio
-import ipaddress
 import json
 import logging
-import secrets
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import Annotated
-from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, PlainTextResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
@@ -21,6 +17,7 @@ from starlette.types import Receive, Scope, Send
 
 from . import (
     approvals_api,
+    auth,
     board_api,
     checks,
     employees,
@@ -36,6 +33,7 @@ from . import (
     workspaces,
 )
 from .archive import events_after, load_transcript
+from .auth import bearer, require_token
 from .chat import api as chat_api
 from .config import settings
 from .db import Database
@@ -84,49 +82,6 @@ async def lifespan(app: FastAPI):
     await app.state.redis.aclose()
 
 
-bearer = HTTPBearer(auto_error=False)
-
-
-def _is_loopback(host: str | None) -> bool:
-    if not host:
-        return False
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host.strip("[]")).is_loopback
-    except ValueError:
-        return False
-
-
-def _local_request(request: Request) -> bool:
-    """Sent from this machine to a loopback address, and not by a page of another site.
-
-    The Host check stops DNS rebinding, the Origin check a cross-site form POST from a page the
-    user has open. Behind a reverse proxy on the same host the client is the proxy: uvicorn takes
-    the real one from X-Forwarded-For, so the proxy must set it (or the server must set a token).
-    """
-    origin = request.headers.get("origin")
-    return (
-        _is_loopback(request.client.host if request.client else None)
-        and _is_loopback(urlsplit(f"//{request.headers.get('host', '')}").hostname)
-        and (origin is None or _is_loopback(urlsplit(origin).hostname))
-    )
-
-
-def require_token(
-    request: Request, creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
-) -> None:
-    if not settings.api_token:
-        # Without a token the API runs agents with a shell for anyone who reaches it: local use only.
-        if not _local_request(request):
-            raise HTTPException(
-                status.HTTP_401_UNAUTHORIZED,
-                "HARNESS_API_TOKEN is not set, so only requests from this machine are accepted",
-            )
-    elif not (creds and secrets.compare_digest(creds.credentials, settings.api_token)):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or missing bearer token")
-
-
 def get_store(request: Request) -> TaskStore:
     return request.app.state.store
 
@@ -146,7 +101,7 @@ class McpEndpoint:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
         try:
-            require_token(request, await bearer(request))
+            await require_token(request, await bearer(request))
         except HTTPException as e:
             await JSONResponse({"detail": e.detail}, e.status_code)(scope, receive, send)
             return
@@ -164,6 +119,7 @@ app.include_router(schedules.router, dependencies=[Depends(require_token)])
 app.include_router(telegram_api.router, dependencies=[Depends(require_token)])
 app.include_router(hooks.router, dependencies=[Depends(require_token)])
 app.include_router(board_api.page)
+app.include_router(auth.router)
 # Signed by GitHub with the webhook secret instead of the bearer token.
 app.include_router(webhooks.router)
 
