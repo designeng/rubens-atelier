@@ -23,6 +23,7 @@ from .helpers import (
     _get_item_out,
     _item_out,
     _item_with_progress,
+    _overlaps,
     _preload_runs,
     _project_out,
 )
@@ -418,6 +419,7 @@ async def board(
             ).all()
         open_items = (await s.scalars(open_query.order_by(WorkItem.updated_at.desc()))).all()
         dependents = await _dependents(s, project.id)
+        overlaps = await _overlaps(engine, s, project.id)
         blockers = await engine.load_blockers(s, (i for i in open_items if i.state is None))
         runs, live = await _preload_runs(engine, s, open_items)
         spending = await project_spending(s, project.id)
@@ -432,7 +434,7 @@ async def board(
         )
         cursor = await _last_event_id(s, project.id)
         for item in [*open_items, *done_items]:
-            out = await _item_with_progress(engine, s, item, dependents, blockers, runs, live, spending)
+            out = await _item_with_progress(engine, s, item, dependents, blockers, runs, live, spending, overlaps)
             columns[out.column].append(out)
     columns["done"].sort(key=lambda o: o.updated_at, reverse=True)
     response.headers["X-Done-Total"] = str(done_total)

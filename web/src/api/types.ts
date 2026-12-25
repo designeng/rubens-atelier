@@ -132,6 +132,8 @@ export interface ItemOut {
   blocked: string[];
   // Backlog items only: had blockers and all of them succeeded, so it can be started.
   ready: boolean;
+  // Other unfinished items whose plans name some of the same files.
+  overlaps?: { id: string; title: string; files: string[] }[];
   // Ids of the backlog items waiting for this one.
   blocking: string[];
 }
