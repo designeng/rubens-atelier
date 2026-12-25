@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from .. import gitops, terminal
+from ..auth import SignedIn
 from ..config import settings
 from ..db import Artifact, Database, HumanRequest, ItemEvent, Project, Run, WorkItem
 from ..engine import Engine, EngineError
@@ -134,10 +135,10 @@ async def exec_result(item_id: str, exec_id: str, engine: Eng) -> dict:
 
 
 @router.post("/items/{item_id}/start", status_code=status.HTTP_202_ACCEPTED)
-async def start_item(item_id: str, db: Db, engine: Eng, confirm_external: bool = False) -> ItemOut:
+async def start_item(item_id: str, db: Db, engine: Eng, who: SignedIn, confirm_external: bool = False) -> ItemOut:
     """`confirm_external` acknowledges that a story imported from an outside author's issue is untrusted."""
     try:
-        await engine.start(item_id, confirm_external=confirm_external)
+        await engine.start(item_id, actor=who or "user", confirm_external=confirm_external)
     except EngineError as e:
         raise _engine_error(e) from None
     return await _get_item_out(db, engine, item_id)
@@ -170,30 +171,30 @@ async def run_item_now(item_id: str, db: Db, engine: Eng, scheduler: Sched) -> I
 
 
 @router.post("/items/{item_id}/open-pr", status_code=status.HTTP_202_ACCEPTED)
-async def open_pr(item_id: str, db: Db, engine: Eng) -> ItemOut:
+async def open_pr(item_id: str, db: Db, engine: Eng, who: SignedIn) -> ItemOut:
     """Push the branch and open the PR now (or update the open one), whatever the story is doing.
     A running agent is cancelled; the review and CI steps are skipped."""
     try:
-        await engine.run_action(item_id, "open_pr")
+        await engine.run_action(item_id, "open_pr", who or "user")
     except EngineError as e:
         raise _engine_error(e) from None
     return await _get_item_out(db, engine, item_id)
 
 
 @router.post("/items/{item_id}/cancel", status_code=status.HTTP_202_ACCEPTED)
-async def cancel_item(item_id: str, db: Db, engine: Eng) -> ItemOut:
+async def cancel_item(item_id: str, db: Db, engine: Eng, who: SignedIn) -> ItemOut:
     try:
-        await engine.cancel(item_id)
+        await engine.cancel(item_id, who or "user")
     except EngineError as e:
         raise _engine_error(e) from None
     return await _get_item_out(db, engine, item_id)
 
 
 @router.post("/items/{item_id}/reopen", status_code=status.HTTP_202_ACCEPTED)
-async def reopen_item(item_id: str, db: Db, engine: Eng) -> ItemOut:
+async def reopen_item(item_id: str, db: Db, engine: Eng, who: SignedIn) -> ItemOut:
     """Return a failed or cancelled story to the backlog, to edit it and start it again."""
     try:
-        await engine.reopen(item_id)
+        await engine.reopen(item_id, who or "user")
     except EngineError as e:
         raise _engine_error(e) from None
     return await _get_item_out(db, engine, item_id)
@@ -210,13 +211,13 @@ async def delete_item(item_id: str, engine: Eng) -> Response:
 
 
 @router.post("/requests/{request_id}/answer")
-async def answer_request(request_id: str, body: Answer, db: Db, engine: Eng) -> dict:
+async def answer_request(request_id: str, body: Answer, db: Db, engine: Eng, who: SignedIn) -> dict:
     """`merged` is taken only when GitHub says the PR is merged: 409 when it isn't, 502 when GitHub
     can't be asked."""
     if body.option == "merged":
         await _check_merged(db, engine, request_id)
     try:
-        moved = await engine.answer(request_id, body.option, body.comment)
+        moved = await engine.answer(request_id, body.option, body.comment, who or "user")
     except EngineError as e:
         raise _engine_error(e) from None
     return {"advanced": moved}

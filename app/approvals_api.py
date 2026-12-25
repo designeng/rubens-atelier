@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 
 from . import approvals, toolbox
+from .auth import SignedIn
 from .board_api.deps import Db, _project
 from .connectors import Scope, Tool, ToolError
 from .db import EffectReceipt, Employee, EmployeeAction, Project
@@ -163,9 +164,9 @@ def _tool(action: EmployeeAction) -> Tool | None:
 
 
 @router.post("/actions/{action_id}/approve", status_code=status.HTTP_202_ACCEPTED)
-async def approve_action(action_id: str, body: ApproveIn, request: Request, db: Db) -> ActionOut:
+async def approve_action(action_id: str, body: ApproveIn, request: Request, db: Db, who: SignedIn) -> ActionOut:
     """Have the action carried out, exactly as shown. `digest` proves which arguments you saw."""
-    await _decide(approvals.approve(db, action_id, body.digest, _by(body.by)))
+    await _decide(approvals.approve(db, action_id, body.digest, who or _by(body.by)))
     try:
         await request.app.state.actions_enqueue(action_id)
     except Exception:
@@ -174,15 +175,15 @@ async def approve_action(action_id: str, body: ApproveIn, request: Request, db: 
 
 
 @router.post("/actions/{action_id}/reject")
-async def reject_action(action_id: str, body: RejectIn, db: Db) -> ActionOut:
-    await _decide(approvals.reject(db, action_id, _by(body.by), body.comment))
+async def reject_action(action_id: str, body: RejectIn, db: Db, who: SignedIn) -> ActionOut:
+    await _decide(approvals.reject(db, action_id, who or _by(body.by), body.comment))
     return await get_action(action_id, db)
 
 
 @router.post("/actions/{action_id}/resolve")
-async def resolve_action(action_id: str, body: ResolveIn, db: Db) -> ActionOut:
+async def resolve_action(action_id: str, body: ResolveIn, db: Db, who: SignedIn) -> ActionOut:
     """Record what became of an `unknown` action, once you have checked. Runs nothing."""
-    await _decide(approvals.resolve(db, action_id, body.outcome, _by(body.by), body.comment))
+    await _decide(approvals.resolve(db, action_id, body.outcome, who or _by(body.by), body.comment))
     return await get_action(action_id, db)
 
 

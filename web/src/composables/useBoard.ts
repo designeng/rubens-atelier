@@ -4,6 +4,7 @@ import { stopWarning } from "../format";
 import { toasts } from "../toasts";
 import type {
   Board,
+  Me,
   EmployeeOut,
   GithubApp,
   ImportResult,
@@ -71,6 +72,7 @@ export function itemHash(id: string, tab: ItemTab = "overview", project?: string
 /** Board state and actions; App.vue creates it once and provides it to the components. */
 export function useBoard() {
   const token = ref(storage.get("token"));
+  const me = ref<Me>({ login_url: null, user: null });
   const projects = ref<ProjectOut[]>([]);
   const slug = ref("");
   const board = ref<Board | null>(null);
@@ -191,6 +193,20 @@ export function useBoard() {
 
   async function refreshGithub(): Promise<void> {
     github.value = await api.githubApp().catch(() => NO_GITHUB);
+  }
+
+  async function refreshMe(): Promise<void> {
+    me.value = await api.me().catch(() => me.value);
+  }
+
+  // A reload drops everything the page has loaded for the person who leaves.
+  async function logout(): Promise<void> {
+    try {
+      await api.logout();
+      location.reload();
+    } catch (e) {
+      fail(e);
+    }
   }
 
   function setToken(value: string): void {
@@ -381,6 +397,7 @@ export function useBoard() {
 
   onMounted(() => {
     loadProjects().catch(fail);
+    refreshMe();
     refreshGithub();
     if (!document.hidden) timer = setInterval(() => refresh().catch(fail), POLL_MS);
     document.addEventListener("visibilitychange", onVisibility);
@@ -401,6 +418,8 @@ export function useBoard() {
   return {
     api,
     token,
+    me,
+    logout,
     projects,
     slug,
     board,
