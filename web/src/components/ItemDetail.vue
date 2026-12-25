@@ -209,7 +209,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
         <span v-if="it.kind !== 'story' || !['story', 'duty'].includes(it.workflow)">{{ it.kind }} · {{ it.workflow }}</span>
         <span v-if="it.priority">{{ urgencyLabel(it.priority) }}</span>
         <span v-if="it.issue">#{{ it.issue }}</span>
-        <span v-if="it.external" class="chip warn" title="Untrusted text: confirm before starting">
+        <span v-if="it.external && it.proposed_by" class="chip warn" title="Untrusted text: confirm before starting">
+          Proposed by {{ it.proposed_by }}
+        </span>
+        <span v-else-if="it.external" class="chip warn" title="Untrusted text: confirm before starting">
           External author<template v-if="it.author"> @{{ it.author }}</template>
         </span>
         <span v-if="it.branch" class="mono" title="Branch"><Icon name="branch" :size="13" /> {{ it.branch }}</span>

@@ -20,6 +20,11 @@ export const ACTION_LABEL: Record<ActionStatus, { label: string; tone: "" | "ok"
 const TOOLS: Record<string, { label: string; help: string; fields: Record<string, string> }> = {
   "mail.reply": { label: "Reply to a letter", help: "Answers a letter from the mailbox.", fields: { id: "Letter id", to: "To", subject: "Subject", body: "Text" } },
   "mail.send": { label: "Send a new letter", help: "Writes to an address it chooses.", fields: { to: "To", subject: "Subject", body: "Text" } },
+  "board.propose_task": {
+    label: "New coding task",
+    help: "Puts a task into the backlog; starting it is a separate decision.",
+    fields: { title: "Title", body: "Task", reason: "Why" },
+  },
   "espocrm.update_deal": {
     label: "Change a deal in the CRM",
     help: "Changes a deal's stage, amount or close date.",

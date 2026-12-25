@@ -301,12 +301,15 @@ export function useBoard() {
     return !warning || window.confirm(warning);
   };
 
-  // A story from an outside author's issue is untrusted text an agent would act on: ask first.
+  // A story from an outside author's issue, or proposed by an employee, is untrusted text an agent would act on: ask first.
   const startItem = (id: string): Promise<void> => {
     const known = shown(id);
     if (known?.external) {
+      const from = known.proposed_by
+        ? `was proposed by the employee ${known.proposed_by}`
+        : `comes from an issue by an external author (@${known.author ?? "unknown"})`;
       const ok = window.confirm(
-        `This story comes from an issue by an external author (@${known.author ?? "unknown"}).\n` +
+        `This story ${from}.\n` +
           "Its text is untrusted and may try to steer the agent, which can run commands.\n\nStart it anyway?",
       );
       if (!ok) return Promise.resolve();

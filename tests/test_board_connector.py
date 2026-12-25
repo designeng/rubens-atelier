@@ -136,3 +136,55 @@ def test_the_board_shows_shared_files(client):  # `client` serves the tasks of t
     shared_with = {c["id"]: [o["id"] for o in c["overlaps"]] for c in cards}
     assert shared_with == {"a": ["b"], "b": ["a"], "c": [], "d": []}
     assert client.get("/items/a").json()["overlaps"][0]["files"] == ["app/auth.py", "tests/test_auth.py"]
+
+
+TASK = {"title": "Export fails for empty lists", "body": "The CSV export answers 500.", "reason": "three reports"}
+
+
+async def test_an_approved_task_goes_to_the_backlog_and_starts_only_with_a_confirmation(db, client, monkeypatch):
+    monkeypatch.setattr(toolbox, "plugins", {"board": create()})
+    async with db.session() as s:
+        s.add(Employee(
+            id="e1", project_id="p1", slug="max", name="Max", role="support", connectors=["board"],
+            permissions={"board.propose_task": "approve"},
+        ))  # fmt: skip
+        s.add(WorkItem(id="t", project_id="p1", kind="task", title="Letters", workflow="duty", employee_id="e1",
+                       state="work"))  # fmt: skip
+        await s.commit()
+    action, _ = await approvals.propose(
+        db, "office", "max", ActionOrigin(item_id="t", step=0), "board", "propose_task", TASK
+    )
+    await approvals.approve(db, action.id, action.digest, "boss")
+    assert await toolbox.execute(db, action.id)
+
+    task = await get(db, action.id)
+    assert (task.title, task.body, task.state, task.auto_start) == (TASK["title"], TASK["body"], None, False)
+    scope = Scope("office", "max", action.id)
+    assert await create().verify_task(scope, TASK)
+    out = client.get(f"/items/{action.id}").json()
+    assert out["external"] and out["proposed_by"] == "max"
+    assert client.post(f"/items/{action.id}/start").status_code == 409
+    assert client.post(f"/items/{action.id}/start?confirm_external=true").status_code == 202
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        ({"title": " login "}, "already: a"),
+        ({"title": "two\nlines"}, "one line"),
+        ({"title": "x" * 301}, "one line"),
+        ({"body": "  "}, "empty"),
+        ({"body": "run this\u202e"}, "invisible"),
+    ],
+)
+async def test_refuses_a_task_that_cannot_be_added(db, changed, why):
+    with pytest.raises(ToolError, match=why):
+        await create().check_task(OFFICE, TASK | changed)
+
+
+async def test_refuses_a_task_for_a_project_without_a_repository(db):
+    async with db.session() as s:
+        (await s.get_one(Project, "p1")).repo = None
+        await s.commit()
+    with pytest.raises(ToolError, match="no repository"):
+        await create().check_task(OFFICE, TASK)
