@@ -4,6 +4,7 @@ import AppHeader from "./components/AppHeader.vue";
 import BoardColumns from "./components/BoardColumns.vue";
 import EmployeesView from "./components/EmployeesView.vue";
 import GithubDialog from "./components/GithubDialog.vue";
+import HooksDialog from "./components/HooksDialog.vue";
 import ItemDetail from "./components/ItemDetail.vue";
 import MemoryDialog from "./components/MemoryDialog.vue";
 import NewItemDialog from "./components/NewItemDialog.vue";
@@ -23,6 +24,7 @@ const memoryDialog = ref<InstanceType<typeof MemoryDialog>>();
 const workspacesDialog = ref<InstanceType<typeof WorkspacesDialog>>();
 const githubDialog = ref<InstanceType<typeof GithubDialog>>();
 const telegramDialog = ref<InstanceType<typeof TelegramDialog>>();
+const hooksDialog = ref<InstanceType<typeof HooksDialog>>();
 const projectDialog = ref<InstanceType<typeof NewProjectDialog>>();
 const itemDialog = ref<InstanceType<typeof NewItemDialog>>();
 const tokenDialog = ref<InstanceType<typeof TokenDialog>>();
@@ -63,6 +65,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     @workspaces="workspacesDialog?.open()"
     @github="githubDialog?.open()"
     @telegram="telegramDialog?.open()"
+    @hooks="hooksDialog?.open()"
     @new-project="projectDialog?.open()"
     @new-item="itemDialog?.open()"
     @token="tokenDialog?.open()"
@@ -88,6 +91,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   <WorkspacesDialog ref="workspacesDialog" />
   <GithubDialog ref="githubDialog" />
   <TelegramDialog ref="telegramDialog" />
+  <HooksDialog ref="hooksDialog" />
   <NewProjectDialog ref="projectDialog" />
   <NewItemDialog ref="itemDialog" @add-employee="((b.newEmployee.value = true), b.setView('employees'))" />
   <TokenDialog ref="tokenDialog" />

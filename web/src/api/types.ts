@@ -3,6 +3,17 @@
 export type Column = "backlog" | "working" | "needs_human" | "done" | "failed";
 export type Kind = "epic" | "story" | "task";
 
+export type HookEvent = "PreToolUse" | "PostToolUse" | "Stop" | "SessionStart";
+
+/** A command Claude Code runs on its own events, for every coding agent of the factory. */
+export interface Hook {
+  event: HookEvent;
+  matcher: string;
+  command: string;
+  timeout: number;
+  enabled: boolean;
+}
+
 export interface ProjectIn {
   slug: string;
   repo?: string | null; // null: no repository, only virtual employees work here

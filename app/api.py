@@ -31,6 +31,7 @@ from . import (
     schedules,
     telegram_api,
     terminal,
+    hooks,
     webhooks,
     workspaces,
 )
@@ -161,6 +162,7 @@ app.include_router(approvals_api.router, dependencies=[Depends(require_token)])
 app.include_router(chat_api.router, dependencies=[Depends(require_token)])
 app.include_router(schedules.router, dependencies=[Depends(require_token)])
 app.include_router(telegram_api.router, dependencies=[Depends(require_token)])
+app.include_router(hooks.router, dependencies=[Depends(require_token)])
 app.include_router(board_api.page)
 # Signed by GitHub with the webhook secret instead of the bearer token.
 app.include_router(webhooks.router)
