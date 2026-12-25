@@ -114,6 +114,9 @@ web-test:
 
 BASE ?= origin/main
 
+# Deletes local branches already merged into BASE (default origin/main), after fetching and pruning
+# origin. Never deletes main, master or the current branch; branches checked out in a worktree are
+# skipped, so a worktree is left for make clean-worktrees to handle.
 clean-branches:
 	@set -e; \
 	git fetch --prune origin; \
@@ -130,10 +133,13 @@ clean-branches:
 	done; \
 	if [ "$$found" = 0 ]; then echo "No merged local branches to delete."; fi
 
+# Removes linked worktrees (except the current one) whose HEAD is already merged into BASE and whose
+# working tree is clean: nothing uncommitted or untracked is ever removed. Worktrees with changes are
+# reported and kept.
 clean-worktrees:
 	@set -e; \
 	git fetch --prune origin; \
-	git rev-parse -q --verify "$(BASE)^{commit}" >/dev/null || { echo "Нет такого коммита: $(BASE)"; exit 1; }; \
+	git rev-parse -q --verify "$(BASE)^{commit}" >/dev/null || { echo "No such commit: $(BASE)"; exit 1; }; \
 	git worktree prune; \
 	current=$$(git rev-parse --show-toplevel); \
 	git worktree list --porcelain | awk '/^worktree /{n++; if (n > 1) print substr($$0,10)}' | { \
@@ -141,11 +147,11 @@ clean-worktrees:
 		while IFS= read -r path; do \
 			[ "$$path" != "$$current" ] || continue; \
 			git merge-base --is-ancestor "$$(git -C "$$path" rev-parse HEAD)" "$(BASE)" || continue; \
-			changes=$$(git -C "$$path" status --porcelain) || { echo "Пропущен $$path (git status не выполнился)"; continue; }; \
-			if [ -n "$$changes" ]; then echo "Пропущен $$path (есть незакоммиченные или неотслеживаемые файлы)"; continue; fi; \
-			if git worktree remove "$$path"; then echo "Удалён $$path"; found=1; else echo "Пропущен $$path (не удалось удалить)"; fi; \
+			changes=$$(git -C "$$path" status --porcelain) || { echo "Skipped $$path (git status failed)"; continue; }; \
+			if [ -n "$$changes" ]; then echo "Skipped $$path (has uncommitted or untracked files)"; continue; fi; \
+			if git worktree remove "$$path"; then echo "Removed $$path"; found=1; else echo "Skipped $$path (could not remove it)"; fi; \
 		done; \
-		if [ "$$found" = 0 ]; then echo "Нет worktree для удаления."; fi; \
+		if [ "$$found" = 0 ]; then echo "No worktrees to remove."; fi; \
 	}
 
 # Tags the tip of origin/main (not the local branch) and publishes a GitHub release with notes
