@@ -20,7 +20,7 @@ const model = ref("");
 const employees = ref<EmployeeOut[]>([]);
 const employee = ref(""); // slug; "" = the coding agents
 const hasRepo = computed(() => !!b.projects.value.find((p) => p.slug === b.slug.value)?.repo);
-const { err, fields, reset, show, fail } = useFormErrors({ title: "iTitle", budget_usd: "iBudget" });
+const { err, fields, reset, onEdit, show, fail } = useFormErrors({ title: "iTitle", budget_usd: "iBudget" });
 const asked = ref(false); // the employees have arrived
 // No repository and no employee: there is nobody to do a story, which is said before anything is typed.
 const nobody = computed(() => asked.value && !hasRepo.value && !employees.value.length);
@@ -126,7 +126,7 @@ defineExpose({ open });
       This project has no repository, so a virtual employee has to do the work, and it has none yet.
       <button type="button" class="btn sm" @click="addEmployee">Add an employee</button>
     </div>
-    <form id="newItemForm" novalidate @submit.prevent="create(true)" @input="reset">
+    <form id="newItemForm" novalidate @submit.prevent="create(true)" @input="onEdit" @change="onEdit">
       <Field label="Title" for="iTitle" :error="fields.title">
         <input id="iTitle" v-model="title" maxlength="300" required :aria-invalid="!!fields.title" />
       </Field>

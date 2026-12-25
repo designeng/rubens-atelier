@@ -15,7 +15,7 @@ const schedules = ref<ScheduleOut[]>([]);
 const loaded = ref(false);
 const busy = ref(false);
 const formOpen = ref(false);
-const { err, fields: wrong, reset, show, fail } = useFormErrors({ title: "schTitle", time: "schTime", at: "schAt", budget_usd: "schBudget" });
+const { err, fields: wrong, reset, onEdit, show, fail } = useFormErrors({ title: "schTitle", time: "schTime", at: "schAt", budget_usd: "schBudget" });
 
 const employee = ref("");
 const title = ref("");
@@ -217,7 +217,7 @@ function remove(s: ScheduleOut) {
   </ul>
 
   <button v-if="!formOpen" type="button" class="btn primary" :disabled="!active.length" @click="add"><Icon name="plus" /> New schedule</button>
-  <form v-else novalidate @submit.prevent="save" @input="reset">
+  <form v-else novalidate @submit.prevent="save" @input="onEdit" @change="onEdit">
     <h3 class="section-title">{{ editing ? "Edit schedule" : "New schedule" }}</h3>
     <Field label="Title" for="schTitle" :error="wrong.title">
       <input id="schTitle" v-model="title" maxlength="280" required :aria-invalid="!!wrong.title" />
