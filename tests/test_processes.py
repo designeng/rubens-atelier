@@ -199,6 +199,15 @@ async def test_each_step_is_done_by_its_employee_with_the_results_before_it(desk
     assert await desk.engine.is_succeeded(desk.item_id)
 
 
+async def test_an_analyst_is_offered_nothing_that_changes_things(db, store, crm):
+    desk = await Desk(db, store).open(igor={"role": "analyst", "permissions": {}})
+    await desk.run()
+    assess = desk.staff.last("assess")
+    assert "Analyst." in assess.prompt and "Your tools only read." in assess.prompt
+    _, offered = toolbox.servers(assess.employee)
+    assert offered == ["mcp__crm__find"]
+
+
 async def test_memory_is_the_employees_of_the_step(desk):
     for slug, owner in desk.ids.items():
         async with desk.db.session() as s:
