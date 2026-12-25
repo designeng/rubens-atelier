@@ -139,6 +139,12 @@ class ItemPatch(BaseModel):
     auto_start: bool = Field(default=None, description="Start by itself once every blocker has succeeded")
 
 
+class Overlap(BaseModel):
+    id: str
+    title: str
+    files: list[str]
+
+
 class ItemOut(Orm):
     id: str
     project_id: str
@@ -178,6 +184,8 @@ class ItemOut(Orm):
     ready: bool = False
     # Ids of the backlog items that wait for this one.
     blocking: list[str] = []
+    # Other unfinished items whose plans name some of the same files: they may conflict.
+    overlaps: list[Overlap] = []
 
     @field_validator("blocked_by", mode="before")
     @classmethod

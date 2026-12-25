@@ -7,10 +7,11 @@ from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 
+from .. import scope
 from ..budget import Spending, chat_spending, project_spending
 from ..db import Artifact, Database, ItemEvent, Project, Run, WorkItem
 from ..engine import Engine
-from .schemas import Column, ItemOut, ProjectOut
+from .schemas import Column, ItemOut, Overlap, ProjectOut
 
 def _column(engine: Engine, item: WorkItem) -> Column:
     if item.state is None:
@@ -127,6 +128,19 @@ async def _dependents(s, project_id: str) -> dict[str, list[str]]:
     return deps
 
 
+async def _overlaps(engine: Engine, s, project_id: str) -> dict[str, list[dict[str, Any]]]:
+    """For every unfinished item of the project, the others whose plans name the same files."""
+    rows = await s.scalars(
+        select(WorkItem)
+        .where(WorkItem.project_id == project_id, WorkItem.state.is_not(None), WorkItem.planned_files.is_not(None))
+        .order_by(WorkItem.created_at, WorkItem.id)
+    )
+    unfinished = [
+        i for i in rows if (wf := engine.workflows.get(i.workflow)) and not wf.states[i.state].terminal
+    ]
+    return scope.overlaps(unfinished)
+
+
 async def _item_with_progress(
     engine: Engine,
     s,
@@ -136,6 +150,7 @@ async def _item_with_progress(
     runs: dict[tuple[str, int], Run] | None = None,
     live: dict[str, dict[str, Any] | None] | None = None,
     spending: Spending | None = None,
+    overlaps: dict[str, list[dict[str, Any]]] | None = None,
 ) -> ItemOut:
     out = _item_out(engine, item)
     if spending is None:
@@ -144,6 +159,9 @@ async def _item_with_progress(
     if dependents is None:
         dependents = await _dependents(s, item.project_id)
     out.blocking = dependents.get(item.id, [])
+    if overlaps is None:
+        overlaps = await _overlaps(engine, s, item.project_id)
+    out.overlaps = [Overlap(**o) for o in overlaps.get(item.id, [])]
     if out.column == "backlog":
         out.blocked = await engine.unfinished_blockers(s, item, blockers)
         out.ready = bool(item.blocked_by) and not out.blocked

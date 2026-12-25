@@ -38,7 +38,7 @@ until approved."""
 # Fields of a board card worth showing a model; the full card is in get_item.
 CARD_FIELDS = (
     "id", "kind", "title", "state", "priority", "model", "pr_url", "spent_usd", "budget_usd",
-    "blocked", "ready", "auto_start", "attention", "progress",
+    "blocked", "ready", "auto_start", "attention", "progress", "overlaps",
 )
 EVENT_TEXT_LIMIT = 2000
 
