@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { fieldErrors } from "../api/client";
 import { repoFromInput, stateLabel } from "../format";
+import duty from "../../../workflows/duty.yaml?raw";
+import story from "../../../workflows/story.yaml?raw";
 
 describe("fieldErrors", () => {
   it("says what to correct instead of the server's pattern", () => {
@@ -27,13 +29,16 @@ describe("repoFromInput", () => {
 });
 
 describe("stateLabel", () => {
-  it("puts the obscure state names in words and leaves the rest", () => {
-    expect(["awaiting_merge", "clarify", "reflect", "implement", "constructor"].map(stateLabel)).toEqual([
-      "PR ready to merge",
-      "Has questions",
-      "Wrapping up",
-      "implement",
-      "constructor",
+  it("names every state and action of the shipped workflows", () => {
+    const names = [story, duty].flatMap((yaml) => [
+      ...[...yaml.split("\nstates:\n")[1].matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]),
+      ...[...yaml.matchAll(/^ {4}(?:action|check): (\w+)/gm)].map((m) => m[1]),
     ]);
+    expect(names.length).toBeGreaterThan(20);
+    expect(names.filter((n) => stateLabel(n) === n)).toEqual([]);
+  });
+
+  it("leaves a custom workflow's names as they are", () => {
+    expect(["triage", "constructor"].map(stateLabel)).toEqual(["triage", "constructor"]);
   });
 });
