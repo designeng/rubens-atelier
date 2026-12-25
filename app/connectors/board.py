@@ -1,7 +1,11 @@
-"""Board connector: the project's coding tasks, for an employee that puts them in order.
+"""Board connector: the project's coding tasks, for employees that order them or ask for new ones.
 
-It reads the unfinished tasks and proposes a priority or a blocker; a person approves each (see
-app/approvals.py). Tasks of other employees are not shown: they have no code to conflict over.
+It reads the unfinished tasks and proposes a priority, a blocker or a new task; a person approves each
+(see app/approvals.py). Tasks of other employees are not shown: they have no code to conflict over.
+
+A proposed task only goes to the backlog. Its text may repeat what an outsider wrote (a customer's
+letter), and the agent that does it can run commands, so it is marked `external`, as a story from an
+outsider's issue is: starting it takes a confirmation of its own, and `auto_start` doesn't start it.
 
 The harness's own database is what it reads and writes, so it has no settings or credentials.
 """
@@ -14,6 +18,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import approvals
 from .. import scope as plans
 from ..config import settings
 from ..db import Artifact, Database, Project, WorkItem
@@ -24,6 +29,7 @@ from . import Connector, Effect, Scope, Tool, ToolError
 MAX_BODY = 8_000
 MAX_PLAN = 8_000
 MAX_FILES = 15  # per task in the list
+MAX_TITLE = 300  # the column's
 # The same values the board offers: Low, Normal, High, Urgent are -10, 0, 10, 50.
 PRIORITY = {"type": "integer", "minimum": -100, "maximum": 100}
 TASK = {"type": "string", "description": "The task's id, as list_tasks shows it"}
@@ -78,6 +84,27 @@ class Board(Connector):
                 run=self.add_blocker,
                 check=self.check_blocker,
                 verify=self.verify_blocker,
+                effect="write",
+            ),
+            Tool(
+                name="propose_task",
+                description=(
+                    "Ask for a new coding task, when a colleague asked you for one: a defect or a missing feature. "
+                    "Look at list_tasks first and don't repeat a task. In the body say what is wrong or missing, "
+                    "for whom, and how to tell that it is done; not how to change the code. No names, addresses "
+                    "or other personal data: the text may end up in a public pull request. It goes to the "
+                    "backlog; a person decides whether and when it is started."
+                ),
+                input_schema=_object(
+                    {
+                        "title": {"type": "string", "description": "What is to be done, in one line"},
+                        "body": {"type": "string", "description": "The task in full: the coding agent sees no more"},
+                        "reason": REASON,
+                    }
+                ),
+                run=self.propose_task,
+                check=self.check_task,
+                verify=self.verify_task,
                 effect="write",
             ),
         )
@@ -181,6 +208,48 @@ class Board(Connector):
                 seen.add(current)
                 todo.extend(graph.get(current, []))
         return task, blocker
+
+    # New tasks
+
+    async def check_task(self, scope: Scope, args: dict[str, Any]) -> None:
+        title, body = args["title"], args["body"]
+        if not title.strip() or "\n" in title or len(title) > MAX_TITLE:
+            raise ToolError(f"the title is one line of at most {MAX_TITLE} characters")
+        if not body.strip():
+            raise ToolError("the body is empty")
+        # The coding agent would read them, and the person approving only their codes.
+        if any(approvals.visible(t) != t for t in (title, body)):
+            raise ToolError("the text has invisible or control characters: write it without them")
+        async with _session() as s:
+            await self._room_for(s, scope, title)
+
+    async def propose_task(self, scope: Scope, args: dict[str, Any]) -> Effect:
+        await self.check_task(scope, args)
+        async with _session() as s:
+            project = await self._room_for(s, scope, args["title"])
+            # The action's id is the task's, so that `verify` finds exactly what this action made.
+            s.add(WorkItem(
+                id=scope.action, project_id=project.id, kind="story", title=args["title"], body=args["body"],
+                workflow="story", source={"external": True, "employee": scope.employee},
+            ))  # fmt: skip
+            await s.commit()
+        return Effect(f"{args['title']!r} is in the backlog, not started", ref=scope.action)
+
+    async def verify_task(self, scope: Scope, args: dict[str, Any]) -> Effect | None:
+        async with _session() as s:
+            task = await s.get(WorkItem, scope.action)
+        return Effect("the task is on the board", ref=task.id) if task else None
+
+    async def _room_for(self, s: AsyncSession, scope: Scope, title: str) -> Project:
+        """The project, if a task of this title can be added to it."""
+        project = await s.scalar(select(Project).where(Project.slug == scope.project))
+        if project is None or not project.repo:
+            raise ToolError("the project has no repository: there is no code to write a task for")
+        same = title.strip().casefold()
+        for task in await self._unfinished(s, scope):
+            if task.title.strip().casefold() == same:
+                raise ToolError(f"there is such a task already: {task.id}")
+        return project
 
     # Which tasks
 

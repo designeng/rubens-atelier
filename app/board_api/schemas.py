@@ -174,6 +174,8 @@ class ItemOut(Orm):
     # OWNER/MEMBER/COLLABORATOR) and still awaits confirmation to start.
     author: str | None = None
     external: bool = False
+    # Slug of the employee that asked for the story (`board.propose_task`); such a story is untrusted too.
+    proposed_by: str | None = None
     # Only for items in the working column: what is happening right now (see _progress).
     progress: dict[str, Any] | None = None
     # Only for items waiting for a human: why they are stuck (see _attention).

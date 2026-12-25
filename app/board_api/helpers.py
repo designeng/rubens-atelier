@@ -33,6 +33,7 @@ def _item_out(engine: Engine, item: WorkItem) -> ItemOut:
             "issue": source.get("issue"),
             "author": source.get("author"),
             "external": bool(source.get("external")) and not source.get("external_confirmed"),
+            "proposed_by": source.get("employee"),
         }
     )
 

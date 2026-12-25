@@ -126,6 +126,8 @@ export interface ItemOut {
   author: string | null;
   // Imported from an outside author's issue and not yet confirmed: starting needs an explicit confirmation.
   external: boolean;
+  // Slug of the employee that proposed the story; its text is untrusted as an outsider's is.
+  proposed_by?: string | null;
   progress: Progress | null;
   attention?: Attention | null;
   // Backlog items only: the blockers that have not succeeded yet ("title (id)").
