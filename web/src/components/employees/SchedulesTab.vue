@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import type { ConversationOut, EmployeeOut, ScheduleOut } from "../../api/types";
+import type { ConversationOut, EmployeeOut, ProcessOut, ScheduleOut } from "../../api/types";
 import { itemHash, useBoardStore } from "../../composables/useBoard";
 import { changedFields, draftKey, drafts } from "../../drafts";
-import { dateTime, WEEKDAYS, whenText } from "../../employees";
+import { assignee, dateTime, processText, processValue, WEEKDAYS, whenText } from "../../employees";
 import { useFormErrors } from "../../formErrors";
 import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
@@ -12,12 +12,13 @@ const props = defineProps<{ employees: EmployeeOut[]; conversations: Conversatio
 const emit = defineEmits<{ error: [text: string] }>();
 const b = useBoardStore();
 const schedules = ref<ScheduleOut[]>([]);
+const processes = ref<ProcessOut[]>([]);
 const loaded = ref(false);
 const busy = ref(false);
 const formOpen = ref(false);
 const { err, fields: wrong, reset, onEdit, show, fail } = useFormErrors({ title: "schTitle", time: "schTime", at: "schAt", budget_usd: "schBudget" });
 
-const employee = ref("");
+const employee = ref(""); // slug, or a process (see assignee)
 const title = ref("");
 const body = ref("");
 const kind = ref<"repeat" | "once" | "mail">("repeat");
@@ -85,7 +86,7 @@ async function guarded(work: () => Promise<unknown>) {
     busy.value = false;
   }
 }
-onMounted(() => guarded(async () => {}));
+onMounted(() => guarded(async () => void (processes.value = await b.api.listProcesses(b.slug.value))));
 
 function add() {
   reset();
@@ -118,7 +119,7 @@ function edit(s: ScheduleOut) {
   formOpen.value = false; // no draft of a half-filled form
   editing.value = s.id;
   zone.value = s.timezone;
-  employee.value = props.employees.find((e) => e.id === s.employee_id)?.slug ?? "";
+  employee.value = s.workflow ? processValue(s.workflow) : (props.employees.find((e) => e.id === s.employee_id)?.slug ?? "");
   title.value = s.title;
   body.value = s.body;
   kind.value = s.on_mail ? "mail" : s.at ? "once" : "repeat";
@@ -156,7 +157,7 @@ async function save() {
     if (editing.value) await b.api.updateSchedule(editing.value, changes());
     else
       await b.api.createSchedule(b.slug.value, {
-        employee: employee.value,
+        ...assignee(employee.value),
         title: title.value.trim(),
         body: body.value,
         timezone: zone.value,
@@ -200,7 +201,7 @@ function remove(s: ScheduleOut) {
         </button>
       </div>
       <div class="muted small">
-        {{ nameOf(s.employee_id) }}: {{ whenText(s) }},
+        {{ s.workflow ?? nameOf(s.employee_id) }}: {{ whenText(s) }},
         {{ s.conversation_id ? `answers ${chatOf(s.conversation_id)} in the chat` : "a task on the board" }}, up to ${{ s.budget_usd }} a run
       </div>
       <div class="small">
@@ -229,6 +230,11 @@ function remove(s: ScheduleOut) {
       <Field label="Employee" for="schEmployee">
         <select id="schEmployee" v-model="employee" required :disabled="!!editing" @change="onEmployee">
           <option v-for="e in active" :key="e.id" :value="e.slug">{{ e.name }}</option>
+          <optgroup v-if="processes.length" label="Several, in turn">
+            <option v-for="p in processes" :key="p.name" :value="processValue(p.name)" :disabled="!!p.problem" :title="p.description">
+              {{ processText(p, employees) }}
+            </option>
+          </optgroup>
         </select>
       </Field>
       <Field label="Result goes to" for="schTarget">

@@ -4,6 +4,7 @@ import { type Component, createApp, defineComponent, h, nextTick, ref } from "vu
 import type { EmployeeOut, ItemDetail } from "../api/types";
 import { type BoardStore, provideBoard } from "../composables/useBoard";
 import { ApiError } from "../api/client";
+import { draftKey, drafts } from "../drafts";
 import NewItemDialog from "../components/NewItemDialog.vue";
 import NewProjectDialog from "../components/NewProjectDialog.vue";
 import SettingsDialog from "../components/SettingsDialog.vue";
@@ -39,6 +40,11 @@ async function submit() {
 
 const anna = { id: "e1", slug: "anna", name: "Anna", role: "sales", active: true, connectors: [], chat_channels: [] };
 const boris = { ...anna, id: "e2", slug: "boris", name: "Boris" };
+const deals = {
+  name: "daily_deals", description: "", problem: null,
+  steps: [{ state: "a", employee: "anna", task: "" }, { state: "b", employee: "boris", task: "" }],
+};
+const broken = { ...deals, name: "weekly", problem: "process 'weekly' can't start: inactive: igor" };
 const project = { slug: "demo", repo: "a/b", auto_merge: false, merge_without_ci: false, scope_check: true, budget_usd: null };
 let unmount = () => {};
 
@@ -47,7 +53,7 @@ async function show(component: Component, props: object, store: object, api: obj
   const board = {
     slug: ref("demo"), view: ref("board"), projects: ref([project]), models: ref(null), board: ref({}),
     github: ref({ installations: [], configured: false, install_url: null }), refreshGithub: async () => {}, fail: vi.fn(),
-    api: { listSchedules: async () => [], listEmployees: async () => [anna, boris], ...api },
+    api: { listSchedules: async () => [], listEmployees: async () => [anna, boris], listProcesses: async () => [deals, broken], ...api },
     ...store,
   };
   const app = createApp(
@@ -62,7 +68,9 @@ async function show(component: Component, props: object, store: object, api: obj
   await settle();
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  for (const key of [draftKey.schedule("demo"), draftKey.newItem("demo"), draftKey.editItem("demo", "i1")]) drafts.clear(key);
+});
 afterEach(() => {
   unmount();
   document.body.innerHTML = "";
@@ -134,6 +142,32 @@ describe("a form that clears its errors on input", () => {
     expect($("#iTitle-err")).not.toBeNull();
     await pick($<HTMLSelectElement>("#iEmployee"), "boris");
     expect($<HTMLSelectElement>("#iEmployee").value).toBe("boris");
+  });
+
+  it("new story: a process goes out as the workflow, one that can't start is not offered", async () => {
+    const createItem = vi.fn(async () => {});
+    await show(NewItemDialog, {}, { createItem });
+    const who = $<HTMLSelectElement>("#iEmployee");
+    const texts = [...who.options].filter((o) => o.value.startsWith("process:")).map((o) => [o.textContent!.trim(), o.disabled]);
+    expect(texts).toEqual([["daily_deals: Anna → Boris", false], ["weekly: can't start: inactive: igor", true]]);
+    await pick(who, "process:daily_deals");
+    await type($("#iTitle"), "Deals");
+    await submit();
+    const sent = (createItem.mock.calls as unknown[][])[0][0];
+    expect(sent).toMatchObject({ workflow: "daily_deals", start: true });
+    expect(sent).not.toHaveProperty("employee");
+  });
+
+  it("schedule: a process is made with the days picked, and has no chat or mail", async () => {
+    const createSchedule = vi.fn(async () => ({}));
+    await schedules({ createSchedule });
+    await pick($<HTMLSelectElement>("#schEmployee"), "process:daily_deals");
+    expect($<HTMLSelectElement>("#schTarget").options.length).toBe(1);
+    await pick(box("Sat"));
+    await type($("#schTitle"), "Deals");
+    await submit();
+    expect(createSchedule).toHaveBeenCalledWith("demo", expect.objectContaining({ workflow: "daily_deals", weekdays: [0, 1, 2, 3, 4, 5] }));
+    expect((createSchedule.mock.calls as unknown[][])[0][1]).not.toHaveProperty("employee");
   });
 
   it("story: blockers and urgency stay, also after an error beside them", async () => {

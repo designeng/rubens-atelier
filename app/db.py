@@ -112,7 +112,8 @@ class WorkItem(Base):
     title: Mapped[str] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(Text, default="")
     workflow: Mapped[str] = mapped_column(String(64))
-    # Who does it, for `employee` workflows; None for the others.
+    # Who does it, for `employee` workflows; None for the others. In a process: who does the current
+    # step, or did the last one; the engine changes it with the state (Engine._enter).
     employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), index=True)
     # None = backlog (not started). Otherwise a state of `workflow`.
     state: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -158,6 +159,7 @@ class Run(Base):
     version: Mapped[int]
     state: Mapped[str] = mapped_column(String(64))
     role: Mapped[str] = mapped_column(String(64))
+    employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"))  # who it ran as, if anybody
     task_id: Mapped[str] = mapped_column(String(32))  # harness task in Redis (events, stream)
     status: Mapped[str] = mapped_column(String(16), default="running")
     verdict: Mapped[str | None] = mapped_column(String(64))
@@ -373,7 +375,9 @@ class Schedule(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    # Who does the work; of a process, who does its first step.
     employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))
+    workflow: Mapped[str | None] = mapped_column(String(64))  # the process each run starts; None = duty
     # Where the employee answers; None = each run is a task on the board.
     conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"))
     title: Mapped[str] = mapped_column(String(300))

@@ -64,7 +64,7 @@ export interface ItemIn {
   budget_usd?: number | null;
   blocked_by?: string[];
   start?: boolean;
-  employee?: string | null; // slug of the virtual employee to do it
+  employee?: string | null; // slug of the virtual employee to do it; a process in `workflow` names its own
 }
 
 // PATCH /items/{id}: fields left out stay as they are; model null goes back to the default.
@@ -189,6 +189,7 @@ export interface RunOut {
   version: number;
   state: string;
   role: string;
+  employee_id?: string | null; // the virtual employee it ran as
   task_id: string;
   status: string;
   verdict: string | null;
@@ -506,8 +507,17 @@ export interface MessageOut {
   handled_at: string | null;
 }
 
+/** A task several employees do in turn (workflows/*.yaml). */
+export interface ProcessOut {
+  name: string;
+  description: string;
+  steps: { state: string; employee: string; task: string }[];
+  problem: string | null; // why it can't start in this project
+}
+
 export interface ScheduleIn {
-  employee: string;
+  employee?: string; // or a process:
+  workflow?: string;
   title: string;
   body: string;
   time?: string; // HH:MM, recurring
@@ -521,7 +531,8 @@ export interface ScheduleIn {
 
 export interface ScheduleOut {
   id: string;
-  employee_id: string;
+  employee_id: string; // of a process: who does its first step
+  workflow?: string | null; // the process it starts
   conversation_id: string | null;
   title: string;
   body: string;

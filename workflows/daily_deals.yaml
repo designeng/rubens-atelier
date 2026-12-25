@@ -1,0 +1,82 @@
+name: daily_deals
+description: >-
+  A look at the deals of the day by two employees: anna goes through them, igor assesses the risk of
+  each, anna proposes changes in the CRM, and a person accepts the result.
+employee: true
+initial: analyze
+
+# Each step waits for its own employee's help in a state of its own, so that an answer continues the step
+# that asked and not the whole process.
+states:
+  analyze:
+    agent: employee
+    employee: anna
+    task: >-
+      Go through the deals the task is about; if it names none, all open deals in the CRM. For each give
+      its name and id, stage, amount, close date, what happened last and when, and what stands out: no
+      activity, a close date in the past, no next step. Facts only, with their source. Don't assess the
+      risk and don't propose changes yet: that comes in the next steps.
+    effort: medium
+    verdicts: [done, needs_clarification]
+    resume: true
+    max_visits: 4
+    on_exhausted: analyze_help
+    next: {done: assess, needs_clarification: analyze_help, turn_limit: analyze, error: analyze_help}
+
+  assess:
+    agent: employee
+    employee: igor
+    task: >-
+      Assess every deal of the `analyze` artifact: the risk, how likely the customer is to be lost, and
+      the priority, each with the facts it rests on. Put the deals that need attention first. Don't
+      write to customers and don't propose changes.
+    effort: medium
+    verdicts: [done, needs_clarification]
+    resume: true
+    max_visits: 4
+    on_exhausted: assess_help
+    next: {done: propose, needs_clarification: assess_help, turn_limit: assess, error: assess_help}
+
+  propose:
+    agent: employee
+    employee: anna
+    task: >-
+      By the `analyze` and `assess` artifacts, propose updates of the CRM with your tools, starting with
+      the highest priority. Two kinds: a change to a deal's stage, amount or close date, only where the
+      facts justify it; and, on each deal of high or medium risk, a note with the assessment, the facts
+      behind it and the next step, unless its latest notes say the same already. Read a deal again right
+      before you propose anything for it. Then list what you proposed and why, what you left as it is,
+      and what a colleague should do about the deals.
+    effort: medium
+    verdicts: [done, needs_clarification]
+    resume: true
+    max_visits: 4
+    on_exhausted: propose_help
+    next: {done: accept, needs_clarification: propose_help, turn_limit: propose, error: propose_help}
+
+  analyze_help:
+    human: The analysis of the deals has questions or is stuck. Answer in the comment, and it goes on.
+    options: [answered, abandon]
+    next: {answered: analyze, abandon: cancelled}
+
+  assess_help:
+    human: The risk assessment has questions or is stuck. Answer in the comment, and it goes on.
+    options: [answered, abandon]
+    next: {answered: assess, abandon: cancelled}
+
+  propose_help:
+    human: The proposal of changes has questions or is stuck. Answer in the comment, and it goes on.
+    options: [answered, abandon]
+    next: {answered: propose, abandon: cancelled}
+
+  # Accepting closes the task; the proposed changes are approved one by one, on their cards.
+  accept:
+    human: >-
+      The result is ready. Accept it, send the proposals back with a comment (rework), or have
+      everything done again from the analysis (reanalyze).
+    options: [accept, rework, reanalyze, abandon]
+    next: {accept: done, rework: propose, reanalyze: analyze, abandon: cancelled}
+
+  done: {terminal: succeeded}
+  failed: {terminal: failed}
+  cancelled: {terminal: cancelled}

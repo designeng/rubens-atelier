@@ -177,10 +177,12 @@ async def import_issues(project: str) -> dict:
 
 @mcp.tool(annotations=READ)
 async def list_employees(project: str) -> dict:
-    """The project's virtual employees, and what a new one can be given: roles and connectors."""
+    """The project's virtual employees, and what a new one can be given: roles and connectors. `processes`
+    are tasks several employees do in turn; `problem` says why one can't start in this project."""
     return {
         "employees": await _call("GET", f"/projects/{project}/employees"),
         "options": await _call("GET", "/employees/options"),
+        "processes": await _call("GET", f"/projects/{project}/processes"),
     }
 
 
@@ -270,8 +272,8 @@ async def list_schedules(project: str) -> list[dict]:
 @mcp.tool(annotations=WRITE)
 async def create_schedule(
     project: str,
-    employee: str,
     title: str,
+    employee: str | None = None,
     body: str = "",
     time: str | None = None,
     weekdays: list[int] = [0, 1, 2, 3, 4, 5, 6],
@@ -280,12 +282,15 @@ async def create_schedule(
     conversation_id: str | None = None,
     budget_usd: float = 1.0,
     on_mail: bool = False,
+    workflow: str | None = None,
 ) -> dict:
     """Give an employee (slug) work without being asked each time: at `time` (HH:MM) on `weekdays` (0 is
     Monday) in `timezone` (an IANA name: ask the user if unsure), or once, `at` an ISO 8601 moment with
     an offset, or with `on_mail` whenever letters arrive that its mail rules let in. Each run is a task on
-    the board, or with `conversation_id` an answer in that chat. `budget_usd` caps one run."""
-    body_ = {"employee": employee, "title": title, "body": body, "time": time, "weekdays": weekdays, "at": at,
+    the board, or with `conversation_id` an answer in that chat. `budget_usd` caps one run. Instead of `employee`,
+    `workflow` starts a process of several employees (list_employees' `processes`) at the set times."""
+    body_ = {"employee": employee, "workflow": workflow, "title": title, "body": body,
+             "time": time, "weekdays": weekdays, "at": at,
              "timezone": timezone, "conversation_id": conversation_id, "budget_usd": budget_usd, "on_mail": on_mail}
     return await _call("POST", f"/projects/{project}/schedules", json=body_)
 
@@ -401,17 +406,20 @@ async def create_item(
     start: bool = False,
     auto_start: bool = False,
     employee: str | None = None,
+    workflow: str | None = None,
 ) -> dict:
     """Create a story in the backlog; `start=True` also starts it. `priority` is -100..100 (Low -10,
     Normal 0, High 10, Urgent 50). `issue` links a GitHub issue the PR will close. `blocked_by`
     lists story ids of the same project that must succeed first. `auto_start=True` starts the story
     by itself as soon as all of them have succeeded (right away if they already have).
-    `employee` (a slug from list_employees) gives the task to a virtual employee instead of the coding agents.
+    `employee` (a slug from list_employees) gives the task to a virtual employee instead of the coding agents,
+    `workflow` (a name from its `processes`) to several of them in turn.
     For several stories that depend on each other, use create_plan."""
     payload = {
         "title": title, "body": body, "kind": kind, "priority": priority, "parent_id": parent_id,
         "issue": issue, "model": model, "lean_context": lean_context, "budget_usd": budget_usd,
         "blocked_by": blocked_by, "start": start, "auto_start": auto_start, "employee": employee,
+        **({"workflow": workflow} if workflow else {}),
     }
     return _card(await _call("POST", f"/projects/{project}/items", json=payload))
 

@@ -229,15 +229,19 @@ async def withdraw(
     return count
 
 
-async def withdraw_own(db: Database, origin: ActionOrigin, ref: str) -> EmployeeAction:
-    """The agent takes back a proposal of its own task or chat; `ref` is the id or its beginning."""
+async def withdraw_own(db: Database, project: str, employee: str, origin: ActionOrigin, ref: str) -> EmployeeAction:
+    """The agent takes back a proposal of its own in its task or chat; `ref` is the id or its beginning."""
     ref = ref.strip().lstrip("#")
     async with db.session() as s:
-        here = _of(origin.item_id, origin.conversation_id)
+        here = _of(origin.item_id, origin.conversation_id) & EmployeeAction.employee_id.in_(
+            select(Employee.id)
+            .join(Project, Project.id == Employee.project_id)
+            .where(Project.slug == project, Employee.slug == employee)
+        )
         matching = EmployeeAction.id.startswith(ref, autoescape=True)
         rows = list(await s.scalars(select(EmployeeAction).where(here, matching)))
         if len(ref) < 8 or len(rows) != 1:
-            raise Refused(f"no action {ref[:40]!r} here")
+            raise Refused(f"no action {ref[:40]!r} of yours here")
         action = await _locked(s, rows[0].id)
         reason = "the employee took it back"
         if not await withdraw(s, EmployeeAction.id == action.id, reason=reason):
@@ -492,7 +496,9 @@ async def _move(
 
 async def _announce(s: AsyncSession, action: EmployeeAction) -> None:
     if action.item_id:
-        s.add(Artifact(item_id=action.item_id, name=f"{ARTIFACT_PREFIX}{short_id(action)}", content=record(action)))
+        by = (await s.get_one(Employee, action.employee_id)).name
+        name = f"{ARTIFACT_PREFIX}{short_id(action)}"
+        s.add(Artifact(item_id=action.item_id, name=name, content=record(action, by)))
     elif action.conversation_id and not (action.status == WITHDRAWN and action.seen_status is None):
         # (One withdrawn before its card was shown is no news to the person.)
         conversation = await s.get_one(Conversation, action.conversation_id)
@@ -529,14 +535,16 @@ def outcome(action: EmployeeAction, language: str) -> str:
     return "\n".join([text, *(_clip(visible(d), CHAT_RESULT) for d in details if d)])
 
 
-def record(action: EmployeeAction) -> str:
-    """The action for a task's page and its agent."""
+def record(action: EmployeeAction, by: str = "") -> str:
+    """The action for a task's page and its agents. `by`: the name of the employee who proposed it."""
     status = {
         PENDING: f"pending: not done, waits for a person's approval until {_until(action)} UTC",
         FAILED: "failed: not done",
         UNKNOWN: "unknown: it may or may not have been done. It is not repeated; a person has to check",
     }.get(action.status, action.status if action.status == DONE else f"{action.status}: not done")
     lines = [f"Status: {status}", f"Action: {name_of(action)}, id {action.id}", f"Digest: {action.digest}"]
+    if by:
+        lines.append(f"Proposed by: {by}")
     if action.decided_by:
         lines.append(f"Decided by: {action.decided_by}")
     if action.resolved_by:
@@ -548,11 +556,14 @@ def record(action: EmployeeAction) -> str:
 
 
 async def report(
-    s: AsyncSession, *, item_id: str | None = None, conversation_id: str | None = None
+    s: AsyncSession, *, item_id: str | None = None, conversation_id: str | None = None, employee_id: str | None = None
 ) -> list[EmployeeAction]:
     """The actions whose status the agent has to know before it goes on: those that wait
-    for a decision and, in a chat, those whose status it hasn't been told. In a task: the latest."""
+    for a decision and, in a chat, those whose status it hasn't been told. In a task: the latest.
+    `employee_id`: only this employee's, as a task may be the work of several."""
     query = select(EmployeeAction).where(_of(item_id, conversation_id))
+    if employee_id:
+        query = query.where(EmployeeAction.employee_id == employee_id)
     if conversation_id:
         news = EmployeeAction.seen_status.is_distinct_from(EmployeeAction.status)
         query = query.where(news | (EmployeeAction.status == PENDING))

@@ -73,7 +73,7 @@ def servers(employee: EmployeeRef) -> tuple[dict[str, McpSdkServerConfig], list[
                 offered.setdefault(name, []).append(_wrap(name, tool, scope))
             elif employee.origin and f"{name}.{tool.name}" in employee.actions:
                 offered.setdefault(name, []).append(_proposal(name, tool, scope, employee.origin))
-                offered.setdefault(RESERVED, [_withdrawal(employee.origin)])
+                offered.setdefault(RESERVED, [_withdrawal(employee.project, employee.slug, employee.origin)])
     configs = {name: create_sdk_mcp_server(name, tools=tools) for name, tools in offered.items()}
     return configs, [f"mcp__{name}__{tool.name}" for name, tools in offered.items() for tool in tools]
 
@@ -108,14 +108,14 @@ def _proposal(connector: str, tool: Tool, scope: Scope, origin: ActionOrigin) ->
                 f"Action #{approvals.short_id(action)} is recorded and waits for a person's approval. It has NOT been "
                 "carried out, so don't say it has. Its result won't reach you during this run: don't wait for it."
             )
-        return "You have proposed exactly this already; nothing was added.\n\n" + approvals.record(action)
+        return "Exactly this is proposed already; nothing was added.\n\n" + approvals.record(action)
 
     return SdkMcpTool(tool.name, tool.description + PROPOSAL, tool.input_schema, _journalled(tool.name, call))
 
 
-def _withdrawal(origin: ActionOrigin) -> SdkMcpTool:
+def _withdrawal(project: str, employee: str, origin: ActionOrigin) -> SdkMcpTool:
     async def call(db: Database, args: dict[str, Any]) -> str:
-        action = await approvals.withdraw_own(db, origin, args["action"])
+        action = await approvals.withdraw_own(db, project, employee, origin, args["action"])
         return f"Action #{approvals.short_id(action)} is withdrawn, nobody can approve it any more."
 
     schema = {

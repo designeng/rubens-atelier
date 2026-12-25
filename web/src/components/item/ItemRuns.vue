@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import type { RunOut } from "../../api/types";
+import { useBoardStore } from "../../composables/useBoard";
 import { formatUsd, runUsage, stateLabel, verdictLabel } from "../../format";
 import Icon from "../ui/Icon.vue";
 
 // Each agent step of the story, with a way into its session.
 // `reruns` says what sent the story back to a step that ran again, e.g. "implement ← sync_base: conflict".
+const b = useBoardStore();
+const who = (r: RunOut) => b.employees.value.find((e) => e.id === r.employee_id)?.name ?? r.role;
 defineProps<{ runs: RunOut[]; reruns: Map<string, string>; sessionTask: string | null }>();
 const emit = defineEmits<{ "toggle-session": [taskId: string] }>();
 </script>
@@ -19,7 +22,7 @@ const emit = defineEmits<{ "toggle-session": [taskId: string] }>();
           <span class="chip" :class="r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'bad' : r.status === 'running' ? 'accent' : ''">{{
             r.status
           }}</span>
-          <span class="muted">{{ r.role }}</span>
+          <span class="muted">{{ who(r) }}</span>
           <span v-if="r.verdict" class="muted">→ {{ verdictLabel(r.verdict) }}</span>
           <span class="spacer"></span>
           <span v-if="r.cost_usd != null" class="cost">{{ formatUsd(r.cost_usd) }}</span>

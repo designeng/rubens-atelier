@@ -56,14 +56,15 @@ async def _progress(
         run = await s.scalar(select(Run).where(Run.item_id == item.id, Run.version == item.version))
     else:
         run = runs.get((item.id, item.version))
+    name = item.state if st.employee else st.agent  # the role is the same in all steps of a process
     if run is None:
         sched = engine.scheduler
         queued = bool(sched and await sched.is_queued(item.id, item.version))
         # Holds a slot but its agent task doesn't exist yet: the worker hasn't picked it up.
         dispatched = not queued and bool(sched and await sched.is_pending(item.id, item.version))
-        return {"step": st.agent, "kind": "agent", "queued": queued, "dispatched": dispatched}
+        return {"step": name, "kind": "agent", "queued": queued, "dispatched": dispatched}
     progress = await engine.store.progress(run.task_id) if live is None else live.get(run.task_id)
-    return {"step": st.agent, "kind": "agent", "task_id": run.task_id, **(progress or {})}
+    return {"step": name, "kind": "agent", "task_id": run.task_id, **(progress or {})}
 
 
 _OPEN_QUESTIONS = re.compile(r"^#{1,6}\s*open questions\s*:?\s*$", re.I | re.M)

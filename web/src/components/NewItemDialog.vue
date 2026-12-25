@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { EmployeeOut } from "../api/types";
+import type { EmployeeOut, ProcessOut } from "../api/types";
 import { useBoardStore } from "../composables/useBoard";
 import { draftKey, drafts } from "../drafts";
+import { assignee, processText, processValue } from "../employees";
 import { DEFAULT_URGENCY, URGENCY_LEVELS } from "../urgency";
 import { budgetValue } from "../format";
 import { useFormErrors } from "../formErrors";
@@ -18,7 +19,8 @@ const budget = ref<string | number>("");
 const urgency = ref(DEFAULT_URGENCY);
 const model = ref("");
 const employees = ref<EmployeeOut[]>([]);
-const employee = ref(""); // slug; "" = the coding agents
+const processes = ref<ProcessOut[]>([]);
+const employee = ref(""); // slug, or a process (see assignee); "" = the coding agents
 const hasRepo = computed(() => !!b.projects.value.find((p) => p.slug === b.slug.value)?.repo);
 const { err, fields, reset, onEdit, show, fail } = useFormErrors({ title: "iTitle", budget_usd: "iBudget" });
 const asked = ref(false); // the employees have arrived
@@ -71,16 +73,17 @@ function open(initialTitle = "", initialEmployee = "") {
   model.value = draft?.model ?? "";
   reset();
   employee.value = "";
-  employees.value = [];
+  employees.value = processes.value = [];
   asked.value = false;
   const slug = b.slug.value;
-  b.api
-    .listEmployees(slug)
-    .then((list) => {
+  Promise.all([b.api.listEmployees(slug), b.api.listProcesses(slug)])
+    .then(([list, found]) => {
       if (b.slug.value !== slug) return;
+      processes.value = found;
       employees.value = list.filter((e) => e.active);
       asked.value = true;
-      if (employees.value.some((e) => e.slug === wanted)) employee.value = wanted!;
+      const known = [...employees.value.map((e) => e.slug), ...found.filter((p) => !p.problem).map((p) => processValue(p.name))];
+      if (known.some((v) => v === wanted)) employee.value = wanted!;
       else if (!hasRepo.value) employee.value = employees.value[0]?.slug ?? "";
     })
     .catch(b.fail);
@@ -105,7 +108,7 @@ async function create(start: boolean) {
       budget_usd: budgetValue(budget.value),
       priority: urgency.value,
       model: model.value || null,
-      employee: employee.value || null,
+      ...(employee.value && assignee(employee.value)),
       start,
     });
     discard();
@@ -137,6 +140,11 @@ defineExpose({ open });
         <select id="iEmployee" v-model="employee">
           <option v-if="hasRepo" value="">Coding agents</option>
           <option v-for="e in employees" :key="e.id" :value="e.slug">{{ e.name }} ({{ e.role }})</option>
+          <optgroup v-if="processes.length" label="Several, in turn">
+            <option v-for="p in processes" :key="p.name" :value="processValue(p.name)" :disabled="!!p.problem" :title="p.description">
+              {{ processText(p, employees) }}
+            </option>
+          </optgroup>
         </select>
       </Field>
       <div class="field-row">

@@ -69,7 +69,7 @@ class ItemIn(BaseModel):
     kind: Kind = "story"
     title: str = Field(min_length=1, max_length=300)
     body: str = ""
-    workflow: str = "story"
+    workflow: str = Field(default="story", description="A process of GET /projects/{slug}/processes needs no employee")
     employee: str | None = Field(default=None, description="Slug of the employee to do it; workflow defaults to duty")
     parent_id: str | None = None
     issue: int | None = Field(default=None, ge=1, description="GitHub issue the PR should close")
@@ -146,7 +146,7 @@ class ItemOut(Orm):
     kind: str
     title: str
     workflow: str
-    employee_id: str | None = None
+    employee_id: str | None = None  # in a process: of the current step
     state: str | None
     version: int
     branch: str | None
@@ -195,6 +195,7 @@ class RunOut(Orm):
     version: int
     state: str
     role: str
+    employee_id: str | None = None  # the virtual employee it ran as
     task_id: str
     status: str
     verdict: str | None

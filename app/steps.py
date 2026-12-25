@@ -96,6 +96,17 @@ The artifacts below are new since your last answer; the ones you saw earlier are
 Act on them, then give your final answer as before, in full: it replaces your last one.
 """
 
+# A step of a process: the item is the same for all of its employees, this is what differs.
+STEP = """
+This task is a process of several steps, each done by one employee. Your step is "{state}":
+<step>
+{task}
+</step>
+Do this step only and give its result; the others are done by others or come later. The artifacts below
+are named after the steps they come from, `by` says whose they are. Actions somebody else proposed are
+not yours: don't propose the same again.
+"""
+
 
 async def run_step(
     item_id: str,
@@ -242,21 +253,24 @@ async def ensure_workspace(gh: GitHub, project: Project, item: WorkItem) -> Path
 
 async def _agent(item, project, st: State, engine, store, worker_id, runner) -> str | None:
     db = engine.db
+    who, session_key = st.employee or st.agent, _session_key(st, item.state)
     brief = None  # stays so for a run started by an earlier delivery: its session is told next time
     async with db.session() as s:
         run = await s.scalar(select(Run).where(Run.item_id == item.id, Run.version == item.version))
         if run is None:
-            employee = await s.get_one(Employee, item.employee_id) if item.employee_id else None
+            employee = await s.get(Employee, item.employee_id) if item.employee_id else None
+            if st.employee and (employee is None or employee.slug != st.employee):
+                raise RuntimeError(f"this step is {st.employee}'s, and the project has no such employee")
             left, limit = await remaining(s, item, project)
             if left is not None and left <= 0:
-                content = f"{st.agent} not started: the budget of the {limit} is used up. Raise it, then retry."
+                content = f"{who} not started: the budget of the {limit} is used up. Raise it, then retry."
                 s.add(Artifact(item_id=item.id, name="error", content=content))
                 await s.commit()
                 log.warning("item %s: %s", item.id, content)
                 return FailureReason.budget.value
             model = item.model or (employee and employee.model) or st.model or settings.default_model
             if left is not None and not reports_cost(model):
-                content = f"{st.agent} not started: {model} reports no cost, so the {limit}'s budget can't be kept."
+                content = f"{who} not started: {model} reports no cost, so the {limit}'s budget can't be kept."
                 s.add(Artifact(item_id=item.id, name="error", content=content))
                 await s.commit()
                 log.warning("item %s: %s", item.id, content)
@@ -266,9 +280,10 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             # Changing a story's model to another provider leaves its sessions behind.
             interrupted = resumable(await store.r.hget(key, "session"), model)
             lean = item.lean_context if item.lean_context is not None else settings.lean_context
-            previous = await s.scalar(
-                select(Run).where(Run.item_id == item.id, Run.role == st.agent).order_by(Run.created_at.desc()).limit(1)
-            )
+            own = [Run.item_id == item.id, Run.role == st.agent]
+            if st.employee:  # all employees run as the same role: never go on from a colleague's run
+                own += [Run.employee_id == item.employee_id, Run.state == item.state]
+            previous = await s.scalar(select(Run).where(*own).order_by(Run.created_at.desc()).limit(1))
             last_verdict = await s.scalar(
                 select(ItemEvent.verdict).where(ItemEvent.item_id == item.id).order_by(ItemEvent.id.desc()).limit(1)
             )
@@ -280,11 +295,11 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             # Comments on a finished run go to that run's session, whatever the state's setting.
             cut = previous is not None and previous.verdict == FailureReason.turn_limit.value
             if follow_up:
-                session = item.sessions.get(st.agent)
+                session = item.sessions.get(session_key)
             elif lean:
-                session = await store.r.hget(key, "paused") or (item.sessions.get(st.agent) if cut else None)
+                session = await store.r.hget(key, "paused") or (item.sessions.get(session_key) if cut else None)
             elif st.resume and (cut or small_session(previous)):
-                session = item.sessions.get(st.agent)
+                session = item.sessions.get(session_key)
             else:
                 session = await store.r.hget(key, "paused")
             session = resumable(session, model)
@@ -298,7 +313,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
                 since = previous if session else None
                 prompt = await build_prompt(engine, item, project, st, since=since, limits=limits, employee=employee)
             if employee and (interrupted or (follow_up and session)):  # the other prompts hold them as artifacts
-                prompt += approvals.report_prompt(await approvals.report(s, item_id=item.id))
+                prompt += approvals.report_prompt(await approvals.report(s, item_id=item.id, employee_id=employee.id))
             if employee:
                 template = (settings.prompts_dir / f"{st.agent}.md").read_text()
                 brief = employees.Brief(store.r, template, employee, project.slug)
@@ -327,7 +342,8 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             )
             task_id = await store.create(spec)
             run = Run(
-                item_id=item.id, version=item.version, state=item.state, role=st.agent, task_id=task_id, model=model
+                item_id=item.id, version=item.version, state=item.state, role=st.agent, task_id=task_id, model=model,
+                employee_id=item.employee_id,
             )
             s.add(run)
             try:
@@ -352,7 +368,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
             await _undeliver_comments(s, run.id)
             await s.delete(await s.merge(run))  # the retry gets a fresh run for this version
             if info.session_id:
-                sessions = {**item.sessions, st.agent: info.session_id}
+                sessions = {**item.sessions, session_key: info.session_id}
                 await s.execute(update(WorkItem).where(WorkItem.id == item.id).values(sessions=sessions))
             await s.commit()
         if info.session_id:  # a lean retry resumes it too, instead of starting afresh
@@ -398,7 +414,7 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
         verdict = verdict if verdict in (st.verdicts or [DONE]) else ERROR
         content = out.get("summary") or info.result or ""
     else:
-        verdict, content = reason.value if reason else ERROR, f"{st.agent} run {info.status}: {info.error}"
+        verdict, content = reason.value if reason else ERROR, f"{who} run {info.status}: {info.error}"
         if reason == FailureReason.restart_limit:
             content += f" (its worker died {settings.restart_limit + 1} times)"
     failed = info.status != TaskStatus.succeeded or verdict == ERROR
@@ -418,20 +434,32 @@ async def _agent(item, project, st: State, engine, store, worker_id, runner) -> 
         for k, v in (info.usage or {}).items():
             setattr(run, k, v)
         run.context_tokens, run.failed_tools = info.context_tokens, info.failed_tools
-        s.add(Artifact(item_id=item.id, run_id=run.id, name="error" if failed else st.agent, content=content))
+        name = "error" if failed else _result_name(st, item.state)
+        s.add(Artifact(item_id=item.id, run_id=run.id, name=name, content=content))
         if info.status == TaskStatus.succeeded:
             await memory.propose(s, project.id, item.id, st.agent, out.get("notes"), item.employee_id)
             if issues := harness_issues(out.get("harness_issues")):
                 log.warning("item %s: %s reports harness problems: %s", item.id, st.agent, issues)
-                s.add(Artifact(item_id=item.id, run_id=run.id, name=HARNESS_ISSUES, content=f"{st.agent}:\n{issues}"))
+                s.add(Artifact(item_id=item.id, run_id=run.id, name=HARNESS_ISSUES, content=f"{who}:\n{issues}"))
             if st.scope:
                 planned = scope.clean(out.get("files"))
                 await s.execute(update(WorkItem).where(WorkItem.id == item.id).values(planned_files=planned))
         if info.session_id:
-            sessions = {**item.sessions, st.agent: info.session_id}
+            sessions = {**item.sessions, session_key: info.session_id}
             await s.execute(update(WorkItem).where(WorkItem.id == item.id).values(sessions=sessions))
         await s.commit()
     return verdict
+
+
+def _session_key(st: State, state: str) -> str:
+    """Under what `WorkItem.sessions` keeps the session: the role's, shared by all its states, or in a
+    process that of one employee in one step."""
+    return f"{st.employee}/{state}" if st.employee else st.agent or ""
+
+
+def _result_name(st: State, state: str) -> str:
+    """The artifact a run leaves. In a process it is named after the step: the role is the same for all."""
+    return state if st.employee else st.agent or ""
 
 
 async def _undeliver_comments(s, run_id: str) -> None:
@@ -525,8 +553,9 @@ async def build_prompt(
         branch=item.branch,
         base=item.base_branch,
     )
+    step = STEP.format(state=item.state, task=st.task.strip()) if st.employee and st.task else ""
     if since:  # the session has read the role's instructions, the memory and the task already
-        prompt = Template(RESUMED).safe_substitute(fields, role=st.agent) + limits + UNTRUSTED
+        prompt = Template(RESUMED).safe_substitute(fields, role=st.agent) + limits + step + UNTRUSTED
     else:
         template = (settings.prompts_dir / f"{st.agent}.md").read_text()
         if employee:
@@ -535,7 +564,7 @@ async def build_prompt(
             prompt = Template(template).safe_substitute(fields) + limits
         async with engine.db.session() as s:
             prompt += await memory.render(s, project.id, item.employee_id)
-        prompt += UNTRUSTED + Template(TASK).safe_substitute(fields)
+        prompt += step + UNTRUSTED + Template(TASK).safe_substitute(fields)
     rows = [a for a in (await latest_artifact_rows(engine, item.id)).values() if a.name not in HIDDEN]
     if since:
         rows = [
@@ -544,8 +573,9 @@ async def build_prompt(
             if (a.created_at > since.created_at and (a.run_id != since.id or a.name == "error"))
             or (a.name.startswith(COMMENT_PREFIX) and a.run_id is None)
         ]
+    about = await _step_notes(engine, item, rows) if st.employee else {}
     for a in rows:
-        prompt += f'\n<artifact name="{a.name}">\n{a.content[-ARTIFACT_LIMIT:]}\n</artifact>\n'
+        prompt += f'\n<artifact name="{a.name}"{about.get(a.id, "")}>\n{a.content[-ARTIFACT_LIMIT:]}\n</artifact>\n'
     if st.diff and item.base_branch:
         change = await gitops.change_summary(item_workspace(item.id), item.base_branch, DIFF_LIMIT)
         if project.scope_check:
@@ -554,6 +584,21 @@ async def build_prompt(
                 change = f"{deviations}\n\n{change}"
         prompt += f'\n<change base="origin/{item.base_branch}">\n{change}\n</change>\n'
     return prompt
+
+
+async def _step_notes(engine: Engine, item: WorkItem, rows: list[Artifact]) -> dict[str, str]:
+    """For a process, by artifact id: whose result it is, and whether its step is still to be done again."""
+    async with engine.db.session() as s:
+        query = select(Run.id, Employee.slug).join(Employee, Employee.id == Run.employee_id)
+        authors = {run_id: slug for run_id, slug in await s.execute(query.where(Run.item_id == item.id))}
+    later = engine.workflow(item.workflow).redone_from(item.state or "") - {item.state}
+    notes = {}
+    for a in rows:
+        if a.run_id in authors and not a.name.startswith(COMMENT_PREFIX):
+            notes[a.id] = f' by="{authors[a.run_id]}"'
+            if a.name in later:
+                notes[a.id] += ' note="from an earlier round, will be redone after your step"'
+    return notes
 
 
 async def latest_artifacts(engine: Engine, item_id: str) -> dict[str, str]:
