@@ -447,6 +447,7 @@ export interface ReceiptOut {
 }
 
 export interface ActionOut {
+  has_original?: boolean;
   id: string;
   employee: string;
   item_id: string | null;
@@ -531,4 +532,10 @@ export interface TelegramToken {
   hint: string | null;
   updated_at: string | null;
   blocked: string | null; // why a token can't be saved here
+}
+
+/** What an action answers, e.g. the letter of a reply: somebody else's words. */
+export interface OriginalOut {
+  fields: [string, string][];
+  text: string;
 }

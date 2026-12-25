@@ -9,9 +9,10 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 
-from . import approvals
+from . import approvals, toolbox
 from .board_api.deps import Db, _project
-from .db import EffectReceipt, Employee, EmployeeAction
+from .connectors import Scope, Tool, ToolError
+from .db import EffectReceipt, Employee, EmployeeAction, Project
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -62,6 +63,14 @@ class ActionOut(BaseModel):
     resolved_by: str | None
     resolved_at: datetime | None
     receipts: list[ReceiptOut]
+    has_original: bool = Field(description="There is something it answers to read: GET /actions/{id}/original")
+
+
+class OriginalOut(BaseModel):
+    """What the action answers, e.g. the letter of a reply. Somebody else's words."""
+
+    fields: list[tuple[str, str]] = Field(description="Names and values, hidden characters spelled out")
+    text: str
 
 
 class ApproveIn(BaseModel):
@@ -122,6 +131,37 @@ async def get_action(action_id: str, db: Db) -> ActionOut:
         return _out(action, (await s.get_one(Employee, action.employee_id)).slug, receipts.get(action_id, []))
 
 
+@router.get("/actions/{action_id}/original")
+async def action_original(action_id: str, db: Db) -> OriginalOut:
+    """Read what the action answers, as it is now, under the employee's rules. Nothing is stored."""
+    async with db.session() as s:
+        action = await s.get(EmployeeAction, action_id)
+        if action is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "action not found")
+        employee = await s.get_one(Employee, action.employee_id)
+        project = await s.get_one(Project, action.project_id)
+    tool = _tool(action)
+    if tool is None or tool.original is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this action answers nothing that can be shown")
+    scope = Scope(project.slug, employee.slug, settings=(employee.settings or {}).get(action.connector, {}))
+    try:
+        async with asyncio.timeout(30):
+            found = await tool.original(scope, action.args)
+    except ToolError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from None
+    except Exception as e:  # of anything else only the type: it may carry credentials
+        log.warning("action %s: could not read what it answers: %s", action_id, type(e).__name__)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"{action.connector} didn't answer: try again.") from None
+    return OriginalOut(
+        fields=[(name, approvals.visible(value)) for name, value in found.fields],
+        text=approvals.visible(found.text),
+    )
+
+
+def _tool(action: EmployeeAction) -> Tool | None:
+    return toolbox.writing_tools([action.connector]).get(approvals.name_of(action))
+
+
 @router.post("/actions/{action_id}/approve", status_code=status.HTTP_202_ACCEPTED)
 async def approve_action(action_id: str, body: ApproveIn, request: Request, db: Db) -> ActionOut:
     """Have the action carried out, exactly as shown. `digest` proves which arguments you saw."""
@@ -159,6 +199,14 @@ def _by(name: str) -> str:
 
 
 def _out(action: EmployeeAction, employee: str, receipts: list[EffectReceipt]) -> ActionOut:
-    fields = {f: getattr(action, f) for f in ActionOut.model_fields if f not in ("employee", "shown", "receipts")}
+    built = ("employee", "shown", "receipts", "has_original")
+    fields = {f: getattr(action, f) for f in ActionOut.model_fields if f not in built}
     proofs = [ReceiptOut.model_validate(r, from_attributes=True) for r in receipts]
-    return ActionOut(employee=employee, shown=approvals.shown(action.args), receipts=proofs, **fields)
+    tool = _tool(action)
+    return ActionOut(
+        employee=employee,
+        shown=approvals.shown(action.args),
+        receipts=proofs,
+        has_original=bool(tool and tool.original),
+        **fields,
+    )

@@ -1,14 +1,20 @@
 """One work item: details, edits, workspace access and the lifecycle actions; answering requests."""
 
+import asyncio
+import logging
+import re
+
+import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from .. import gitops, terminal
 from ..config import settings
-from ..db import Artifact, HumanRequest, ItemEvent, Run, WorkItem
-from ..engine import EngineError
+from ..db import Artifact, Database, HumanRequest, ItemEvent, Project, Run, WorkItem
+from ..engine import Engine, EngineError
 from ..execution import item_workspace
+from ..github import GitHub
 from ..scheduler import SchedulerError
 from .deps import Db, Eng, Sched, _engine_error
 from .helpers import _check_blockers, _column, _get_item_out, _item_with_progress
@@ -25,6 +31,7 @@ from .schemas import (
 )
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 @router.get("/items/{item_id}")
@@ -203,9 +210,54 @@ async def delete_item(item_id: str, engine: Eng) -> Response:
 
 
 @router.post("/requests/{request_id}/answer")
-async def answer_request(request_id: str, body: Answer, engine: Eng) -> dict:
+async def answer_request(request_id: str, body: Answer, db: Db, engine: Eng) -> dict:
+    """`merged` is taken only when GitHub says the PR is merged: 409 when it isn't, 502 when GitHub
+    can't be asked."""
+    if body.option == "merged":
+        await _check_merged(db, engine, request_id)
     try:
         moved = await engine.answer(request_id, body.option, body.comment)
     except EngineError as e:
         raise _engine_error(e) from None
     return {"advanced": moved}
+
+
+async def _check_merged(db: Database, engine: Engine, request_id: str) -> None:
+    """A done story can't be reopened and starts the ones that wait for it, so a person's word that
+    the PR is merged is not enough. Requests of other states pass: there is no PR to ask about."""
+    async with db.session() as s:
+        req = await s.get(HumanRequest, request_id)
+        if req is None or req.answer is not None:
+            return  # the engine says what is wrong
+        item = await s.get_one(WorkItem, req.item_id)
+        project = await s.get_one(Project, item.project_id)
+    wf = engine.workflows.get(item.workflow)
+    st = wf.states.get(req.state) if wf else None
+    if st is None or st.watch != "merge":
+        return
+
+    def refuse(why: str, code: int = status.HTTP_409_CONFLICT) -> HTTPException:
+        return HTTPException(code, why)
+
+    number = re.search(r"/pull/(\d+)", item.pr_url or "")
+    if not number:
+        raise refuse("There is no pull request to check, so it can't be marked as merged.")
+    try:
+        gh = GitHub.for_project(project)
+    except RuntimeError as e:
+        raise refuse(f"GitHub can't be asked: {e}.") from None
+    try:
+        async with asyncio.timeout(10):
+            pr = await gh.get_pr(project.repo, int(number[1]))
+    except (httpx.HTTPError, TimeoutError) as e:
+        log.warning("item %s: could not check PR #%s: %s", item.id, number[1], e)
+        raise refuse(
+            f"Couldn't check PR #{number[1]} on GitHub. Nothing changed: try again.", status.HTTP_502_BAD_GATEWAY
+        ) from None
+    finally:
+        await gh.aclose()
+    if pr.get("merged_at") or pr.get("merged"):
+        return
+    if pr.get("state") == "closed":
+        raise refuse(f"PR #{number[1]} was closed without merging. Send the story back or abandon it.")
+    raise refuse(f"PR #{number[1]} isn't merged yet. Merge it on GitHub first.")

@@ -124,7 +124,9 @@ api -X PATCH localhost:8000/employees/<id> -d '{"permissions": {"crm.update_deal
 
 **Где подтверждать**
 
-- **На доске**: Employees → Actions.
+- **На доске**: Employees → Actions или прямо в задаче, под результатом сотрудника. У ответа на
+  письмо кнопка «Show the letter it answers» показывает само письмо: оно читается из ящика в этот
+  момент и в подтверждаемое не входит.
 - **В чате.** Под ответом сотрудника приходит карточка со всеми аргументами и кнопками «Выполнить» и
   «Отклонить». Кнопки работают только у того, с кем сотрудник переписывается, и пока его доступ открыт.
 - **Через API или MCP-сервер** (`list_actions`, `approve_action`, `reject_action`). Так подтверждают
@@ -189,6 +191,7 @@ api -X PATCH localhost:8000/employees/<id> -d '{"permissions": {"crm.update_deal
 |---|---|---|
 | `GET` | `/projects/{slug}/actions` | Журнал; фильтры `status`, `item_id`, `before`, `limit` |
 | `GET` | `/actions/{id}` | Одно действие |
+| `GET` | `/actions/{id}/original` | Письмо, на которое отвечает действие: читается из ящика по правилам сотрудника, нигде не сохраняется |
 | `POST` | `/actions/{id}/approve` | Подтвердить: `digest`, `by` |
 | `POST` | `/actions/{id}/reject` | Отклонить: `comment`, `by` |
 | `POST` | `/actions/{id}/resolve` | Записать исход `unknown`: `outcome`, `comment`, `by` |

@@ -159,7 +159,7 @@ Steps pass **artifacts** to each other: the implementer's summary, the review, h
 | `DELETE` | `/workspaces/{id}` | Remove one workspace (story or task id). 409 while an agent, an action or a terminal command uses it or a person is about to continue in it; a failed story loses unpushed commits. The worker deletes it (the API's volume is read-only), so list again to see the result |
 | `POST` | `/workspaces/prune` | `{older_than_hours?, include_failed?, dry_run?}`: remove the workspaces of finished and deleted stories and tasks; `include_failed` adds failed, cancelled and backlog ones. Set `HARNESS_WORKSPACE_TTL_HOURS` to do the first part hourly by itself |
 | `POST` | `/items/{id}/open-pr` | Push the branch and open (or update) the PR now, skipping review and CI; a running agent is cancelled (the "Open PR" button in the story panel, after a confirmation) |
-| `POST` | `/requests/{id}/answer` | `{option, comment?}`; the comment becomes an artifact for the next agent. `answered` and `rework` need one (409 without it) |
+| `POST` | `/requests/{id}/answer` | `{option, comment?}`; the comment becomes an artifact for the next agent. `answered` and `rework` need one (409 without it). `merged` is checked with GitHub: 409 until the PR is merged there, 502 when GitHub can't be asked |
 | `GET` | `/scheduler` | Busy slots, queue, capacity and its reason, subscription window state |
 | `POST` | `/scheduler/pause`, `/scheduler/resume` | Stop or resume handing out new agent steps; running ones finish |
 | `PATCH` | `/scheduler/limits` | `{max_agents?, max_agents_per_project?, force?}`: change the slot limits without a restart; `DELETE` returns to the settings |

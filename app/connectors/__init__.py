@@ -62,6 +62,15 @@ class Effect:
 
 
 @dataclass(frozen=True)
+class Original:
+    """What an action answers, for the person who approves it. Somebody else's words: shown as plain
+    text, not part of what is approved."""
+
+    fields: list[tuple[str, str]]  # who sent it, when, about what
+    text: str
+
+
+@dataclass(frozen=True)
 class Tool:
     name: str  # [a-z][a-z0-9_]*, unique within the connector
     description: str  # for the agent: what it does and when to use it
@@ -81,6 +90,9 @@ class Tool:
     daily_limit: Callable[[Scope], int | None] | None = None
     # other tools of the connector whose actions count towards the same limit.
     shares_limit: tuple[str, ...] = ()
+    # For a tool that answers something: reads it now, for the person who approves. Changes nothing;
+    # raises ToolError if it isn't there or the employee may not see it.
+    original: Callable[[Scope, dict[str, Any]], Awaitable[Original]] | None = None
 
 
 class Connector(Protocol):

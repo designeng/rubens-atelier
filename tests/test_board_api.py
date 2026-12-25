@@ -8,6 +8,8 @@ from app.config import settings
 from app.engine import EngineError
 from app.github import GitHub
 
+pytestmark = pytest.mark.usefixtures("merge_trusted")
+
 
 def test_comment_is_accepted_on_an_agent_step_only(client):
     client.post("/projects", json={"slug": "app", "repo": "acme/app"})
