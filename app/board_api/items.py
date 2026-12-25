@@ -13,6 +13,7 @@ from .. import gitops, terminal
 from ..auth import SignedIn
 from ..config import settings
 from ..db import Artifact, Database, HumanRequest, ItemEvent, Project, Run, WorkItem
+from ..diagram import diagram
 from ..engine import Engine, EngineError
 from ..execution import item_workspace
 from ..github import GitHub
@@ -50,6 +51,7 @@ async def get_item(item_id: str, db: Db, engine: Eng) -> ItemDetail:
             select(HumanRequest).where(HumanRequest.item_id == item_id, HumanRequest.answer.is_(None))
         )
         errors = {a.run_id: a.content for a in artifacts if a.name == "error" and a.run_id}
+        wf = engine.workflows.get(item.workflow)
         return ItemDetail(
             **(await _item_with_progress(engine, s, item)).model_dump(),
             body=item.body,
@@ -57,6 +59,7 @@ async def get_item(item_id: str, db: Db, engine: Eng) -> ItemDetail:
             artifacts=[ArtifactOut.model_validate(a) for a in artifacts],
             events=[EventOut.model_validate(e) for e in events],
             open_request=RequestOut.model_validate(request) if request else None,
+            diagram=diagram(wf) if wf and wf.is_process else None,
         )
 
 

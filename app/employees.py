@@ -28,6 +28,7 @@ from .chat import BOT_KEY, LOCK, ChatChannel
 from .chat.telegram import TelegramBotSettings
 from .config import settings
 from .db import Database, Employee
+from .diagram import DiagramOut, diagram
 from .providers import CODEX, route
 
 router = APIRouter()
@@ -278,6 +279,7 @@ class ProcessOut(BaseModel):
     name: str = Field(description="For `workflow` of a task or a schedule")
     description: str
     steps: list[StepOut]
+    diagram: DiagramOut
     problem: str | None = Field(description="Why it can't start in this project: an employee is missing or inactive")
 
 
@@ -295,6 +297,7 @@ async def list_processes(slug: str, db: Db, engine: Eng) -> list[ProcessOut]:
                     for name, st in wf.states.items()
                     if st.employee
                 ],
+                diagram=diagram(wf),
                 problem=await engine.cast_problem(s, wf, project.id),
             )
             for wf in engine.workflows.values()

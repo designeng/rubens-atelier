@@ -242,6 +242,7 @@ export interface ItemDetail extends ItemOut {
   artifacts: ArtifactOut[];
   events: EventOut[];
   open_request: RequestOut | null;
+  diagram?: Diagram | null; // of a process; null for other workflows
 }
 
 export interface Models {
@@ -511,11 +512,30 @@ export interface MessageOut {
   handled_at: string | null;
 }
 
+/** A workflow to draw (app/diagram.py). `nodes` are in reading order: an edge to an earlier one is a way back. */
+export interface Diagram {
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+}
+export interface DiagramNode {
+  state: string;
+  kind: "agent" | "action" | "check" | "human" | "terminal";
+  employee: string | null; // slug
+  text: string; // the step's task, or the question a person answers
+  help: { state: string; question: string }[]; // where the step waits for a person and then goes on
+}
+export interface DiagramEdge {
+  source: string;
+  target: string;
+  verdicts: string[];
+}
+
 /** A task several employees do in turn (workflows/*.yaml). */
 export interface ProcessOut {
   name: string;
   description: string;
   steps: { state: string; employee: string; task: string }[];
+  diagram: Diagram;
   problem: string | null; // why it can't start in this project
 }
 

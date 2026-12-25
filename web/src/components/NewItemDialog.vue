@@ -7,6 +7,7 @@ import { assignee, processText, processValue } from "../employees";
 import { DEFAULT_URGENCY, URGENCY_LEVELS } from "../urgency";
 import { budgetValue } from "../format";
 import { useFormErrors } from "../formErrors";
+import ProcessDiagram from "./ProcessDiagram.vue";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 
@@ -21,6 +22,7 @@ const model = ref("");
 const employees = ref<EmployeeOut[]>([]);
 const processes = ref<ProcessOut[]>([]);
 const employee = ref(""); // slug, or a process (see assignee); "" = the coding agents
+const process = computed(() => processes.value.find((p) => processValue(p.name) === employee.value));
 const hasRepo = computed(() => !!b.projects.value.find((p) => p.slug === b.slug.value)?.repo);
 const { err, fields, reset, onEdit, show, fail } = useFormErrors({ title: "iTitle", budget_usd: "iBudget" });
 const asked = ref(false); // the employees have arrived
@@ -147,6 +149,7 @@ defineExpose({ open });
           </optgroup>
         </select>
       </Field>
+      <ProcessDiagram v-if="process" :key="process.name" class="process" :diagram="process.diagram" :employees="employees" />
       <div class="field-row">
         <Field label="Urgency" for="iUrgency" hint="More urgent work is picked up first.">
           <select id="iUrgency" v-model.number="urgency" aria-describedby="iUrgency-hint">
@@ -176,3 +179,9 @@ defineExpose({ open });
     </template>
   </AppDialog>
 </template>
+
+<style scoped>
+.process {
+  margin-bottom: var(--s4);
+}
+</style>

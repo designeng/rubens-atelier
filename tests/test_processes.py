@@ -438,6 +438,9 @@ def test_api_starts_and_schedules_a_process(office):
     item = office.post("/projects/office/items", json={"title": "Deals", "workflow": "daily_deals", "start": True})
     assert item.status_code == 201
     assert (item.json()["state"], item.json()["employee_id"]) == ("analyze", people["anna"])
+    assert office.get(f"/items/{item.json()['id']}").json()["diagram"] == deals["diagram"]
+    duty = office.post("/projects/office/items", json={"title": "One", "workflow": "duty", "employee": "anna"})
+    assert office.get(f"/items/{duty.json()['id']}").json()["diagram"] is None
     body = {"title": "Deals", "workflow": "daily_deals", "time": "09:00"}
     made = office.post("/projects/office/schedules", json=body)
     assert made.status_code == 201
