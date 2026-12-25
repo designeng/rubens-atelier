@@ -11,6 +11,13 @@ export function useFormErrors(inputs: Record<string, string> = {}) {
     err.value = "";
     fields.value = {};
   }
+  /** For both `@input` and `@change` of the form: what a person corrects is no longer an error. A tick or
+   *  a choice reaches v-model with `change`, which follows `input`. Clearing on its `input` would render the
+   *  form in between, and Vue would put the old value back before v-model has read the new one. */
+  function onEdit(e: Event): void {
+    const onChange = (e.target as Element).matches("select, input[type=checkbox], input[type=radio]");
+    if (e.type === (onChange ? "change" : "input")) reset();
+  }
   function show(found: Record<string, string>): void {
     const near = Object.entries(found).filter(([name]) => Object.hasOwn(inputs, name));
     fields.value = Object.fromEntries(near);
@@ -27,5 +34,5 @@ export function useFormErrors(inputs: Record<string, string> = {}) {
       err.value = e instanceof Error ? e.message : String(e);
     }
   }
-  return { err, fields, reset, show, fail };
+  return { err, fields, reset, onEdit, show, fail };
 }

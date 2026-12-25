@@ -1,4 +1,4 @@
-import type { ActionOut, ActionStatus, Board, EmployeeOut, ItemOut, ReceiptOut, ScheduleOut } from "./api/types";
+import type { ActionOut, ActionStatus, Board, EmployeeOut, ItemOut, ProcessOut, ReceiptOut, ScheduleOut } from "./api/types";
 import { isRunning } from "./format";
 
 // What the Employees screen shows, worked out apart from its components.
@@ -59,6 +59,18 @@ export function receiptText(r: Pick<ReceiptOut, "source" | "by" | "ref" | "versi
   const how = { response: "confirmed by the system's answer", lookup: "found by a later check", person: `recorded by ${r.by ?? "a person"}` };
   const what = [r.ref, r.version && `version ${r.version}`].filter(Boolean).join(", ");
   return `${how[r.source]}${what && `: ${what}`}${r.exact ? "" : " (fits, but may be somebody else's change)"}`;
+}
+
+// One list offers employees and processes: a process is told from a slug, which has no colon, by its prefix.
+const PROCESS = "process:";
+export const processValue = (name: string): string => PROCESS + name;
+export const assignee = (value: string): { employee: string } | { workflow: string } =>
+  value.startsWith(PROCESS) ? { workflow: value.slice(PROCESS.length) } : { employee: value };
+
+/** A process in a list: who does it in what order, or why it can't start. */
+export function processText(p: ProcessOut, people: Pick<EmployeeOut, "slug" | "name">[]): string {
+  const name = (slug: string) => people.find((e) => e.slug === slug)?.name ?? slug;
+  return `${p.name}: ${p.problem ? p.problem.replace(/^process '.*?' /, "") : p.steps.map((s) => name(s.employee)).join(" → ")}`;
 }
 
 export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];

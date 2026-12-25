@@ -248,7 +248,7 @@ async def test_an_employees_notes_are_its_own(db):
 def test_api_hires_an_employee_and_gives_it_a_task(client, knowledge):
     assert client.post("/projects", json={"slug": "office"}).json()["repo"] is None
     options = client.get("/employees/options").json()
-    assert {"sales", "support"} <= set(options["roles"])
+    assert {"analyst", "sales", "support"} <= set(options["roles"])
     assert options["connectors"][0]["name"] == "knowledge"
 
     anna = {"slug": "anna", "name": "Anna", "role": "support", "connectors": ["knowledge"]}

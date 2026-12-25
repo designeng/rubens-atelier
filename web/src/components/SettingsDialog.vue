@@ -14,7 +14,7 @@ const autoMerge = ref(false);
 const mergeWithoutCi = ref(false);
 const scopeCheck = ref(true);
 const budget = ref<string | number>("");
-const { err, fields, reset, fail } = useFormErrors({ base_branch: "sBase", verify_command: "sVerify", budget_usd: "sBudget" });
+const { err, fields, reset, onEdit, fail } = useFormErrors({ base_branch: "sBase", verify_command: "sVerify", budget_usd: "sBudget" });
 const busy = ref(false);
 
 const project = computed(() => b.projects.value.find((p) => p.slug === b.slug.value));
@@ -64,7 +64,7 @@ defineExpose({ open });
     <p v-if="project" class="muted proj">
       <b>{{ project.slug }}</b> · <span v-if="!project.repo">no repository</span><a v-else :href="`https://github.com/${project.repo}`" target="_blank" rel="noopener">{{ project.repo }}</a>
     </p>
-    <form id="settingsForm" novalidate @submit.prevent="save" @input="reset">
+    <form id="settingsForm" novalidate @submit.prevent="save" @input="onEdit" @change="onEdit">
       <Field label="Base branch" for="sBase" hint="Empty: the repository's default branch. Applies to new stories only." :error="fields.base_branch">
         <input id="sBase" v-model="base" class="mono" aria-describedby="sBase-hint" />
       </Field>

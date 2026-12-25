@@ -67,7 +67,7 @@ const toolName = (tool: string) => {
   return toolLabel({ connector, tool: name });
 };
 const href = (i: ItemOut) => itemHash(i.id, "overview", b.slug.value, "employees");
-// The human states of workflows/duty.yaml, in words.
+// The human states of the shipped workflows, in words. A step's `_help` says by itself what is wrong.
 const STATE_TEXT: Record<string, string> = { accept: "the result is ready to accept", clarify: "has questions" };
 const why = (i: ItemOut) => STATE_TEXT[i.state ?? ""] ?? (i.attention ? attentionBadge(i.attention).label : "waits for your answer");
 

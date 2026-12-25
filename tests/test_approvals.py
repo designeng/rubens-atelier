@@ -78,7 +78,7 @@ async def call(ref: EmployeeRef, name: str, args: dict) -> str:
     connector, tool = name.split(".")
     scope = Scope(ref.project, ref.slug, settings=ref.settings.get(connector, {}))
     if name == "actions.withdraw":
-        handler = toolbox._withdrawal(ref.origin).handler
+        handler = toolbox._withdrawal(ref.project, ref.slug, ref.origin).handler
     else:
         spec = next(t for t in toolbox.plugins[connector].tools if t.name == tool)
         handler = toolbox._proposal(connector, spec, scope, ref.origin).handler
@@ -193,7 +193,7 @@ async def test_a_step_that_runs_again_does_not_propose_twice(office, db):
         version = ref.origin.step
         await s.execute(update(WorkItem).values(version=version))
         await s.commit()
-    assert "proposed exactly this already" in await call(ref, "mail.send", dict(reversed(LETTER.items())))
+    assert "Exactly this is proposed already" in await call(ref, "mail.send", dict(reversed(LETTER.items())))
     await approvals.approve(db, action.id, action.digest, "Ann")
     await toolbox.execute(db, action.id)
     assert "Status: done" in await call(ref, "mail.send", LETTER)

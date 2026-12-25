@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fieldErrors } from "../api/client";
 import { repoFromInput, stateLabel } from "../format";
 import duty from "../../../workflows/duty.yaml?raw";
+import deals from "../../../workflows/daily_deals.yaml?raw";
 import story from "../../../workflows/story.yaml?raw";
 
 describe("fieldErrors", () => {
@@ -30,7 +31,7 @@ describe("repoFromInput", () => {
 
 describe("stateLabel", () => {
   it("names every state and action of the shipped workflows", () => {
-    const names = [story, duty].flatMap((yaml) => [
+    const names = [story, duty, deals].flatMap((yaml) => [
       ...[...yaml.split("\nstates:\n")[1].matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]),
       ...[...yaml.matchAll(/^ {4}(?:action|check): (\w+)/gm)].map((m) => m[1]),
     ]);

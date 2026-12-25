@@ -2,7 +2,9 @@
 
 An employee is a role (prompts/employees/<role>.md), instructions of its own, connectors (its only
 tools, see app/connectors/) and a model. It gets work as items of an `employee` workflow
-(workflows/duty.yaml), so the queue, budgets, the inbox and transcripts work as for stories.
+(workflows/duty.yaml), so the queue, budgets, the inbox and transcripts work as for stories. A process
+(workflows/daily_deals.yaml) is one item done by several employees in turn, each with its own instructions,
+memory, model, connectors and permissions.
 
 Its memory is the project's notes plus its own: what it learns stays with it until a person decides
 otherwise, and like any proposed note reaches prompts only once a person has approved it.
@@ -264,6 +266,40 @@ async def list_employees(slug: str, db: Db) -> list[EmployeeOut]:
     async with db.session() as s:
         rows = await s.scalars(select(Employee).where(Employee.project_id == project.id).order_by(Employee.slug))
         return [EmployeeOut.model_validate(e) for e in rows]
+
+
+class StepOut(BaseModel):
+    state: str
+    employee: str = Field(description="Slug")
+    task: str
+
+
+class ProcessOut(BaseModel):
+    name: str = Field(description="For `workflow` of a task or a schedule")
+    description: str
+    steps: list[StepOut]
+    problem: str | None = Field(description="Why it can't start in this project: an employee is missing or inactive")
+
+
+@router.get("/projects/{slug}/processes")
+async def list_processes(slug: str, db: Db, engine: Eng) -> list[ProcessOut]:
+    """The processes of several employees there are workflows for (workflows/*.yaml)."""
+    project = await _project(db, slug)
+    async with db.session() as s:
+        return [
+            ProcessOut(
+                name=wf.name,
+                description=wf.description,
+                steps=[
+                    StepOut(state=name, employee=st.employee, task=st.task or "")
+                    for name, st in wf.states.items()
+                    if st.employee
+                ],
+                problem=await engine.cast_problem(s, wf, project.id),
+            )
+            for wf in engine.workflows.values()
+            if wf.is_process
+        ]
 
 
 @router.post("/projects/{slug}/employees", status_code=status.HTTP_201_CREATED)

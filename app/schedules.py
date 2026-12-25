@@ -10,6 +10,9 @@ skipped too. While agents are paused or a limit is reached nothing fires: the ru
 A schedule `on_mail` has no times. Beat calls `check_mail`, which asks the mail connector, not a model, what
 has arrived since the schedule's `mail_cursor`, under the employee's own rules. The cursor moves in the same
 transaction that stores the run; while a run can't be started it stays, so the letters wait.
+
+A schedule with a `workflow` starts that process of several employees (see workflow.py) instead of giving
+one employee a task. It is skipped while an employee the process needs is missing or inactive.
 """
 
 import asyncio
@@ -23,11 +26,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 from sqlalchemy import func, select, update
 
 from . import toolbox
-from .board_api.deps import Db, _project
+from .board_api.deps import Db, Eng, _project
 from .board_api.schemas import Orm
 from .connectors import Scope, ToolError
 from .db import ChatMessage, Contact, Conversation, Employee, Project, Schedule, WorkItem, aware, new_id, utcnow
-from .engine import Engine
+from .engine import Engine, EngineError
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -143,7 +146,7 @@ def _add_run(
         s.add(
             WorkItem(
                 id=item_id, project_id=schedule.project_id, employee_id=schedule.employee_id, kind="task",
-                workflow=WORKFLOW, title=f"{schedule.title[:280]} · {day:%d.%m.%Y}", body=body,
+                workflow=schedule.workflow or WORKFLOW, title=f"{schedule.title[:280]} · {day:%d.%m.%Y}", body=body,
                 budget_usd=schedule.budget_usd, auto_start=True, source={"schedule": schedule.id},
             )
         )
@@ -232,7 +235,14 @@ async def _reason_to_skip(
     if due and following and now and following - now < now - due:
         return "missed while the factory was down; the next run is near"
     employee = await s.get_one(Employee, schedule.employee_id)
-    if not employee.active:
+    if schedule.workflow:
+        try:
+            problem = await engine.cast_problem(s, engine.workflow(schedule.workflow), schedule.project_id)
+        except EngineError as e:  # its file is gone
+            problem = str(e)
+        if problem:
+            return problem[:200]
+    elif not employee.active:
         return "the employee is inactive"
     if schedule.conversation_id:
         conversation = await s.get_one(Conversation, schedule.conversation_id)
@@ -249,7 +259,8 @@ async def _reason_to_skip(
         )
         return "the previous run has not been answered yet" if waiting else None
     finished = engine.states_where(lambda st: bool(st.terminal))
-    query = select(WorkItem.source).where(WorkItem.employee_id == schedule.employee_id)
+    # By project: the employee of a process's task changes from step to step.
+    query = select(WorkItem.source).where(WorkItem.project_id == schedule.project_id)
     if finished is not None:
         query = query.where(WorkItem.state.is_(None) | ~finished)
     open_tasks = sum((source or {}).get("schedule") == schedule.id for source in await s.scalars(query))
@@ -301,7 +312,10 @@ class _Fields(BaseModel):
 
 
 class ScheduleIn(_Fields):
-    employee: str = Field(description="Slug")
+    employee: str | None = Field(default=None, description="Slug; left out for a process")
+    workflow: str | None = Field(
+        default=None, description="Instead of `employee`: a process of several (GET /projects/{slug}/processes)"
+    )
     title: Title
     body: str = Field(default="", max_length=MAX_BODY, description="What to do, as in a task")
     time: Clock | None = Field(default=None, description="HH:MM for a recurring schedule")
@@ -328,7 +342,8 @@ class SchedulePatch(_Fields):
 
 class ScheduleOut(Orm):
     id: str
-    employee_id: str
+    employee_id: str  # of a process: who does its first step
+    workflow: str | None  # the process it starts; null = a task of the employee
     conversation_id: str | None
     title: str
     body: str
@@ -370,18 +385,21 @@ async def list_schedules(slug: str, db: Db) -> list[ScheduleOut]:
 
 
 @router.post("/projects/{slug}/schedules", status_code=status.HTTP_201_CREATED)
-async def create_schedule(slug: str, body: ScheduleIn, db: Db) -> ScheduleOut:
+async def create_schedule(slug: str, body: ScheduleIn, db: Db, engine: Eng) -> ScheduleOut:
     """Give an employee regular work (`time`, `weekdays`), a single reminder (`at`) or the mail to watch
-    (`on_mail`)."""
+    (`on_mail`), or start a process of several employees (`workflow`) at set times."""
     project = await _project(db, slug)
     if (body.time is not None) + (body.at is not None) + body.on_mail != 1:
         raise _refuse("give one of time (recurring), at (once) or on_mail")
+    if (body.employee is None) == (body.workflow is None):
+        raise _refuse("give either employee or workflow (a process)")
     async with db.session() as s:
-        employee = await s.scalar(
-            select(Employee).where(Employee.project_id == project.id, Employee.slug == body.employee)
-        )
+        first = body.employee
+        if body.workflow:
+            first = await _first_of_process(engine, s, project.id, body)
+        employee = await s.scalar(select(Employee).where(Employee.project_id == project.id, Employee.slug == first))
         if employee is None:
-            raise _refuse(f"no employee {body.employee!r} in this project")
+            raise _refuse(f"no employee {first!r} in this project")
         if body.on_mail:
             mail = toolbox.plugins.get(MAIL)
             if mail is None or MAIL not in employee.connectors or not mail.serves(slug):  # type: ignore[attr-defined]
@@ -406,6 +424,21 @@ async def create_schedule(slug: str, body: ScheduleIn, db: Db) -> ScheduleOut:
         s.add(schedule)
         await s.commit()
         return ScheduleOut.model_validate(schedule)
+
+
+async def _first_of_process(engine: Engine, s, project_id: str, body: ScheduleIn) -> str | None:
+    """The slug of the employee who begins the process; refuses one that could not start."""
+    if body.conversation_id or body.on_mail:
+        raise _refuse("a process makes tasks at set times: it can't answer in a chat or watch the mail")
+    try:
+        wf = engine.workflow(body.workflow or "")
+    except EngineError as e:
+        raise _refuse(str(e)) from None
+    if not wf.is_process:
+        raise _refuse(f"workflow {wf.name!r} is not a process: give an employee instead")
+    if problem := await engine.cast_problem(s, wf, project_id):
+        raise _refuse(problem)
+    return wf.states[wf.initial].employee
 
 
 @router.patch("/schedules/{schedule_id}")

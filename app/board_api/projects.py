@@ -298,7 +298,17 @@ async def _check_parent(s, project_id: str, parent_id: str | None) -> None:
 
 
 async def _assign(s, engine: Engine, item: WorkItem, employee: str | None, prefix: str = "") -> None:
-    """Give the item to the employee, and refuse one that nobody could do. Epics are never started."""
+    """Give the item to the employee, and refuse one that nobody could do. Epics are never started.
+    A process names its employees itself: until it starts, the item is with the first of them."""
+    wf = engine.workflow(item.workflow)
+    if wf.is_process and item.kind != "epic":
+        if employee:
+            why = f"process {wf.name!r} names its employees itself: leave employee out"
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, prefix + why)
+        first = wf.states[wf.initial].employee
+        item.employee_id = await s.scalar(
+            select(Employee.id).where(Employee.project_id == item.project_id, Employee.slug == first)
+        )
     if employee:
         item.employee_id = await s.scalar(
             select(Employee.id).where(Employee.project_id == item.project_id, Employee.slug == employee)

@@ -113,7 +113,7 @@ class Engine:
 
     async def check_assignee(self, s, item: WorkItem) -> None:
         """Raise unless somebody can do the item: an active employee of its project for an `employee`
-        workflow, the project's repository (and no employee) for the others."""
+        workflow, all the employees a process names, the project's repository (and no employee) for the others."""
         wf = self.workflow(item.workflow)
         if not wf.employee:
             if item.employee_id:
@@ -121,11 +121,26 @@ class Engine:
             if not (await s.get_one(Project, item.project_id)).repo:
                 raise EngineError(f"workflow {wf.name!r} needs a repository, and the project has none")
             return
+        if wf.is_process:
+            if problem := await self.cast_problem(s, wf, item.project_id):
+                raise EngineError(problem)
+            return
         employee = await s.get(Employee, item.employee_id) if item.employee_id else None
         if employee is None or employee.project_id != item.project_id:
             raise EngineError(f"workflow {wf.name!r} needs an employee of the project")
         if not employee.active:
             raise EngineError(f"employee {employee.slug!r} is inactive")
+
+    async def cast_problem(self, s, wf: Workflow, project_id: str) -> str | None:
+        """Which of the employees the process names the project lacks, for a person; None if it can start."""
+        query = select(Employee.slug, Employee.active).where(Employee.project_id == project_id)
+        active = {slug: on for slug, on in await s.execute(query)}
+        absent = [slug for slug in wf.cast() if slug not in active]
+        inactive = [slug for slug in wf.cast() if active.get(slug) is False]
+        problems = [f"the project has no employee {', '.join(absent)}"] if absent else []
+        if inactive:
+            problems.append(f"inactive: {', '.join(inactive)}")
+        return f"process {wf.name!r} can't start: {'; '.join(problems)}" if problems else None
 
     def states_where(self, pred: Callable[[State], bool]) -> ColumnElement[bool] | None:
         """SQL condition: the item's (workflow, state) is a state of its workflow that satisfies
@@ -352,10 +367,17 @@ class Engine:
                 target, st = st.on_exhausted, wf.states[st.on_exhausted]
 
         version, from_state = item.version, item.state
+        values = {}
+        if st.employee:
+            # From here on the task is this employee's: its session, memory, tools and permissions. If it is
+            # gone the step fails for a person to see (steps._agent), it never runs as somebody else.
+            values["employee_id"] = await s.scalar(
+                select(Employee.id).where(Employee.project_id == item.project_id, Employee.slug == st.employee)
+            )
         res = await s.execute(
             update(WorkItem)
             .where(WorkItem.id == item.id, WorkItem.version == version)
-            .values(state=target, version=version + 1, updated_at=utcnow())
+            .values(state=target, version=version + 1, updated_at=utcnow(), **values)
             .execution_options(synchronize_session=False)
         )
         if res.rowcount != 1:
@@ -370,7 +392,7 @@ class Engine:
             .execution_options(synchronize_session=False)
         )
         if wf.employee:
-            await self._withdraw_actions(s, item, st, wf.states.get(from_state) if from_state else None)
+            await self._withdraw_actions(s, item, wf, target, wf.states.get(from_state) if from_state else None)
         request = None
         if st.human:
             request = HumanRequest(
@@ -383,6 +405,7 @@ class Engine:
         )
         await s.commit()
         item.state, item.version = target, version + 1
+        item.employee_id = values.get("employee_id", item.employee_id)
         log.info("item %s: %s -[%s]-> %s", item.id, from_state, verdict, target)
 
         if self.scheduler:
@@ -395,16 +418,23 @@ class Engine:
             await self._start_dependents(item)
         return True
 
-    async def _withdraw_actions(self, s, item: WorkItem, st: State, before: State | None) -> None:
-        """Take back the employee's actions the move makes moot. A task that ends without success
+    async def _withdraw_actions(
+        self, s, item: WorkItem, wf: Workflow, target: str, before: State | None
+    ) -> None:
+        """Take back the employees' actions the move makes moot. A task that ends without success
         needs none of them. One a person sent back is worked on anew, and the employee may propose
-        another version: a person must not find both."""
+        another version: a person must not find both. In a process that goes for the step it is sent
+        back to and those that follow; what earlier steps proposed still stands."""
+        st = wf.states[target]
         mine = EmployeeAction.item_id == item.id
         if st.terminal in ("failed", "cancelled"):
             statuses = (approvals.PENDING, approvals.APPROVED)
             await approvals.withdraw(s, mine, reason=f"the task was {st.terminal}", statuses=statuses)
         elif st.agent and before and before.human:
-            await approvals.withdraw(s, mine, reason="the task went back to the employee")
+            # An action's `step` is the version of the run that proposed it.
+            kept = select(Run.version).where(Run.item_id == item.id, Run.state.not_in(wf.redone_from(target)))
+            again = EmployeeAction.step.not_in(kept)
+            await approvals.withdraw(s, mine, again, reason="the task went back to the employee")
 
     async def start_when_ready(self, item_ids: Iterable[str]) -> list[str]:
         """Start those of the items that are in the backlog with `auto_start` on and whose blockers

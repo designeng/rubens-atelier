@@ -31,7 +31,7 @@ function cancel(): void {
 }
 // Items of the project that can be picked as blockers (the server rejects cycles).
 const blockerChoices = computed(() => Object.values(b.board.value ?? {}).flat().filter((x) => x.id !== props.item.id));
-const { err, fields, reset, show, fail } = useFormErrors({ title: "eTitle", priority: "eUrgency" });
+const { err, fields, reset, onEdit, show, fail } = useFormErrors({ title: "eTitle", priority: "eUrgency" });
 // A priority set through the API may be none of the four words: it stays unless another is picked.
 const custom = URGENCY_LEVELS.every((l) => l.value !== draft.value.priority) ? draft.value.priority : null;
 const editBusy = ref(false);
@@ -61,7 +61,7 @@ async function saveEdit(): Promise<void> {
 </script>
 
 <template>
-  <form class="section edit" novalidate @submit.prevent="saveEdit()" @input="reset">
+  <form class="section edit" novalidate @submit.prevent="saveEdit()" @input="onEdit" @change="onEdit">
     <p v-if="item.progress?.queued" class="note">Waiting for a slot: the agent starts with these changes.</p>
     <p v-else-if="item.progress?.task_id" class="note">An agent is running: changes apply from the next agent step.</p>
     <Field label="Title" for="eTitle" :error="fields.title">

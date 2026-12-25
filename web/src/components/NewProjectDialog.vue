@@ -18,7 +18,7 @@ const noRepo = ref(false); // only virtual employees work here
 const repo = ref("");
 const verify = ref("");
 const repos = ref<Repository[]>([]);
-const { err, fields, reset, show, fail } = useFormErrors({ slug: "pSlug", repo: "pRepo", verify_command: "pVerify" });
+const { err, fields, reset, onEdit, show, fail } = useFormErrors({ slug: "pSlug", repo: "pRepo", verify_command: "pVerify" });
 // The short name follows the repository until somebody writes their own.
 let suggested = "";
 watch(repo, (value) => {
@@ -96,7 +96,7 @@ defineExpose({ open });
 
 <template>
   <AppDialog ref="dlg" title="New project">
-    <form id="newProjectForm" novalidate @submit.prevent="create" @input="reset">
+    <form id="newProjectForm" novalidate @submit.prevent="create" @input="onEdit" @change="onEdit">
       <label class="check">
         <input v-model="noRepo" type="checkbox" />
         <span>No repository: only virtual employees work here</span>

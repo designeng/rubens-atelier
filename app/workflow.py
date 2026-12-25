@@ -14,8 +14,13 @@ Every state is exactly one of:
   human:    wait for a person to pick one of `options`; an optional `watch` check polls
             meanwhile and answers on their behalf once it knows the outcome (e.g. merge)
   terminal: the item is finished with the given outcome
+
+An `employee` workflow is either the work of whoever the task is given to (duty.yaml), or a process:
+each agent state names its own `employee` and says what the `task` of that step is. The steps share one
+item: its budget, its people's answers and the results of the steps before, one artifact per state.
 """
 
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,6 +34,8 @@ ERROR = "error"
 DONE = "done"
 KINDS = ("agent", "action", "check", "human", "terminal")
 CHECK_OUTCOMES = ["passed", "failed", "preexisting", "no_checks", "timeout"]
+STEP_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+RESERVED_ARTIFACTS = {"error", "harness_issues", "ci_rerun"}
 FAILURE_REASONS = [r.value for r in FailureReason]
 
 
@@ -37,6 +44,10 @@ class State(BaseModel):
     action: str | None = None
     check: str | None = None
     human: str | None = None  # the question
+    # agent, in a process: slug of the employee of the item's project who does this step, and what
+    # there is to do in it.
+    employee: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    task: str | None = None
     watch: str | None = None  # human: a check polled while waiting; its verdict must be an option
     terminal: Outcome | None = None
 
@@ -105,6 +116,10 @@ class State(BaseModel):
             raise ValueError("`read_only` only applies to agent states")
         if self.notes is not None and not self.agent:
             raise ValueError("`notes` only applies to agent states")
+        if self.employee and not self.agent:
+            raise ValueError("`employee` only applies to agent states")
+        if bool(self.employee) != bool(self.task and self.task.strip()):
+            raise ValueError("`employee` and `task` go together")
         if self.scope and not (self.agent and self.verdicts):
             raise ValueError("`scope` only applies to agent states with verdicts")
         return self
@@ -113,7 +128,7 @@ class State(BaseModel):
 class Workflow(BaseModel):
     name: str
     description: str = ""
-    # The work of a virtual employee: its agent steps run as the item's employee, in an empty
+    # The work of virtual employees: its agent steps run as the item's employee, in an empty
     # directory instead of a clone. Nothing in it may need a repository.
     employee: bool = False
     initial: str
@@ -132,6 +147,7 @@ class Workflow(BaseModel):
             for name, st in self.states.items():
                 if st.action or st.check or st.watch or st.verify or st.diff or st.read_only or st.scope:
                     raise ValueError(f"{name}: an employee workflow has no actions, checks or repo options")
+        self._check_process()
         for name, st in self.states.items():
             for verdict, target in st.next.items():
                 if target not in names:
@@ -145,6 +161,43 @@ class Workflow(BaseModel):
             if st.terminal and st.next:
                 raise ValueError(f"{name}: terminal states have no transitions")
         return self
+
+    def _check_process(self) -> None:
+        if not self.is_process:
+            return
+        if not self.employee:
+            raise ValueError("steps can only name employees in an `employee` workflow")
+        for name, st in self.states.items():
+            if not st.agent:
+                continue
+            if not st.employee:
+                raise ValueError(f"{name}: either every agent state names its employee, or none does")
+            # A step's result is an artifact with the state's name.
+            if not STEP_NAME.fullmatch(name) or name in RESERVED_ARTIFACTS:
+                raise ValueError(f"{name}: not a name for a step (lowercase letters, digits, _)")
+        if not self.states[self.initial].agent:
+            raise ValueError("a process starts with the step of an employee")
+
+    @property
+    def is_process(self) -> bool:
+        """Whether its steps name their employees, instead of the task."""
+        return any(st.employee for st in self.states.values())
+
+    def cast(self) -> list[str]:
+        """Slugs of the employees a process needs, in order of appearance."""
+        return list(dict.fromkeys(st.employee for st in self.states.values() if st.employee))
+
+    def redone_from(self, state: str) -> set[str]:
+        """The agent states that run once `state` is entered, itself included, up to where a person
+        is asked: whatever they made before is made anew."""
+        seen: set[str] = set()
+        todo = [state]
+        while todo:
+            name = todo.pop()
+            if name not in seen and self.states[name].agent:
+                seen.add(name)
+                todo.extend(self.states[name].next.values())
+        return seen
 
     def decide(self, state: str, verdict: str) -> str:
         st = self.states[state]
