@@ -80,6 +80,7 @@ export function useBoard() {
   const pendingActions = ref(0); // what virtual employees proposed and a person has to approve or check
   const employees = ref<EmployeeOut[]>([]); // the project's virtual employees, inactive ones too
   const view = ref<View>(parseView(location.hash));
+  const newEmployee = ref(false); // somebody asked for the New employee form from elsewhere
   const scheduler = ref<SchedulerStatus | null>(null);
   const sandboxProblem = ref(""); // why the worker's Bash sandbox can't start; empty when it can
   const openItemId = ref<string | null>(null);
@@ -92,16 +93,22 @@ export function useBoard() {
   // The first project list has arrived (or failed): before that the board shows placeholders, not "no project".
   const loaded = ref(false);
 
+  const offline = ref(false);
+  const seenAt = ref<Date | null>(null); // the last answer from the server
   const api = createClient(
     () => token.value,
     (...a) => fetch(...a),
     () => {
       error.value = "";
       unauthorized.value = false;
+      offline.value = false;
+      seenAt.value = new Date();
     },
   );
   // Board actions report failures as an error toast; a 401 switches to the sign-in prompt instead.
   const fail = (e: unknown) => {
+    // A lost connection is a banner that goes away by itself, not a notice to dismiss.
+    if (e instanceof ApiError && e.status === 0) return void (offline.value = true);
     error.value = e instanceof Error ? e.message : String(e);
     if (e instanceof ApiError && e.status === 401) unauthorized.value = true;
     else toasts.push(error.value, "error");
@@ -164,6 +171,7 @@ export function useBoard() {
       slug.value =
         known(parseHash(location.hash).project) ?? known(storage.get("project")) ?? projects.value[0]?.slug ?? "";
       if (slug.value) storage.set("project", slug.value);
+      warnUnknown(parseHash(location.hash).project);
     } finally {
       loaded.value = true;
     }
@@ -173,6 +181,12 @@ export function useBoard() {
       history.replaceState(null, "", boardHash({ project: slug.value, view: view.value, item: id, tab }));
     }
     syncFromHash();
+  }
+
+  // A link to a project that isn't there must not pass another one off as it.
+  function warnUnknown(linked: string | null): void {
+    if (linked && !projects.value.some((p) => p.slug === linked))
+      toasts.push(`Project “${linked}” wasn't found${slug.value ? `; this is ${slug.value}` : ""}.`, "error");
   }
 
   async function refreshGithub(): Promise<void> {
@@ -213,6 +227,7 @@ export function useBoard() {
     const { project, item: id, tab } = parseHash(location.hash);
     itemTab.value = tab;
     view.value = parseView(location.hash);
+    if (projects.value.length) warnUnknown(project);
     if (project && project !== slug.value && projects.value.some((p) => p.slug === project)) {
       switchProject(project);
       refresh().catch(fail);
@@ -328,7 +343,8 @@ export function useBoard() {
   }
 
   async function createProject(project: ProjectIn): Promise<void> {
-    await api.createProject(project);
+    const { warning } = await api.createProject(project);
+    if (warning) toasts.push(warning, "error");
     storage.set("project", project.slug);
     history.pushState(null, "", boardHash({ project: project.slug }));
     await loadProjects();
@@ -394,6 +410,7 @@ export function useBoard() {
     employees,
     view,
     setView,
+    newEmployee,
     doneLimit,
     scheduler,
     sandboxProblem,
@@ -402,6 +419,8 @@ export function useBoard() {
     github,
     models,
     error,
+    offline,
+    seenAt,
     unauthorized,
     loaded,
     itemTab,

@@ -1,3 +1,26 @@
+import type { ArtifactOut, Attention, RequestOut } from "./api/types";
+
+/** The agent output a decision is about, for the decision box. */
+export interface DecisionContext {
+  title: string;
+  text: string;
+}
+
+// What a run or a step left to read. Comments, errors (shown apart) and the harness's own notes are not it.
+const isOutput = (a: ArtifactOut): boolean => !/^(human:|action:)/.test(a.name) && a.name !== "harness_issues" && a.name !== "ci_rerun";
+
+/** `artifacts` oldest first, as the API gives them. Null when the latest output is an error, or there is none. */
+export function decisionContext(
+  request: Pick<RequestOut, "options">,
+  artifacts: ArtifactOut[],
+  attention: Attention | null,
+): DecisionContext | null {
+  if (request.options.includes("answered") && attention?.kind === "questions") return { title: "Questions", text: attention.text };
+  const latest = artifacts.filter(isOutput).at(-1);
+  if (!latest || latest.name === "error") return null;
+  return { title: request.options.includes("accept") ? "Result" : `From the ${latest.name.replace(/_/g, " ")}`, text: latest.content };
+}
+
 // How the options of a request look to a person. The option names are the API's: the MCP server and
 // custom workflows use them, so only the label changes here.
 const LABELS: Record<string, string> = { merged: "I've merged it", answered: "Send answer" };

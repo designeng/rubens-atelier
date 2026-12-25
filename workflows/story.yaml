@@ -19,7 +19,7 @@ states:
     next: {ready: implement, needs_clarification: clarify, too_big: needs_human, error: needs_human}
 
   clarify:
-    human: The planner has questions (see the plan artifact). Answer them in the comment.
+    human: The planner has questions. Answer them in the comment.
     options: [answered, abandon]
     next: {answered: plan, abandon: cancelled}
 
@@ -120,7 +120,7 @@ states:
     next: {done: done, error: done}
 
   needs_human:
-    human: The workflow is stuck (see the latest artifacts). Retry or replan with a comment, or abandon.
+    human: The workflow is stuck. Retry or replan with a comment, or abandon.
     options: [retry, replan, abandon]
     next: {retry: implement, replan: plan, abandon: cancelled}
 

@@ -69,6 +69,14 @@ class GitHub:
     async def get_repo(self, repo: str) -> dict[str, Any]:
         return await self._req("GET", f"/repos/{repo}")
 
+    async def owner_exists(self, owner: str) -> bool:
+        """Whether there is a user or organization of this name."""
+        resp = await self.http.get(f"/users/{owner}")
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return True
+
     async def get_issue(self, repo: str, number: int) -> dict[str, Any]:
         return await self._req("GET", f"/repos/{repo}/issues/{number}")
 

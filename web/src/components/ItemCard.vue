@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import type { ItemOut } from "../api/types";
 import { useBoardStore } from "../composables/useBoard";
-import { attentionBadge, canRunNow, overBudget, spendText } from "../format";
+import { attentionBadge, blockerTitles, canRunNow, overBudget, spendText, stateLabel } from "../format";
 import { urgencyLabel } from "../urgency";
 import ProgressBlock from "./ProgressBlock.vue";
 import Icon from "./ui/Icon.vue";
@@ -27,7 +27,7 @@ const urgency = computed(() => (props.item.priority > 0 ? urgencyLabel(props.ite
   <article class="card" :class="badge?.tone ? `tone-${badge.tone}` : undefined">
     <div v-if="badge || item.blocked.length || item.ready || urgency || item.external" class="chips">
       <span v-if="badge" class="chip" :class="badge.tone" :title="item.attention?.text || undefined">{{ badge.label }}</span>
-      <span v-if="item.blocked.length" class="chip" :title="`Blocked by ${item.blocked.join(', ')}`">Blocked</span>
+      <span v-if="item.blocked.length" class="chip" :title="`Blocked by ${blockerTitles(item.blocked)}`">Blocked</span>
       <span v-if="item.ready" class="chip ok" title="All blockers succeeded; ready to start">Ready</span>
       <span v-if="urgency" class="chip warn">{{ urgency }}</span>
       <span v-if="item.external" class="chip warn" title="Imported from an issue by an outside author; confirm before starting">
@@ -40,7 +40,7 @@ const urgency = computed(() => (props.item.priority > 0 ? urgencyLabel(props.ite
     <div class="meta">
       <span v-if="employee" class="who" title="The virtual employee who does it"><Icon name="users" :size="13" /> {{ employee }}</span>
       <span v-if="item.kind !== 'story'">{{ item.kind }}</span>
-      <span v-if="state" class="mono">{{ state }}</span>
+      <span v-if="state" :class="{ mono: stateLabel(state) === state }">{{ stateLabel(state) }}</span>
       <span v-if="item.issue">#{{ item.issue }}</span>
       <span v-if="money" :class="{ err: overBudget(item.spent_usd, item.budget_usd) }" title="Spent / budget, children included">{{
         money

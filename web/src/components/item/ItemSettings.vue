@@ -69,36 +69,19 @@ async function setBudget(e: Event): Promise<void> {
     <div class="section-title">Agent settings</div>
     <p v-if="item.progress?.task_id" class="note">The running step keeps its settings; the next step uses these.</p>
     <div class="settings">
-      <label for="iModel">Model</label>
+      <label for="dModel">Model</label>
       <div class="setting">
-        <select id="iModel" :value="item.model ?? ''" :disabled="!editable" @change="setModel(($event.target as HTMLSelectElement).value)">
+        <select id="dModel" :value="item.model ?? ''" :disabled="!editable" @change="setModel(($event.target as HTMLSelectElement).value)">
           <option value="">Default<template v-if="b.models.value"> ({{ b.models.value.default }})</template></option>
           <option v-for="m in modelOptions" :key="m" :value="m">{{ m }}</option>
         </select>
         <span v-if="saved === 'model'" class="saved"><Icon name="check" :size="14" /> Saved</span>
         <span class="err">{{ modelError }}</span>
       </div>
-      <label for="iContext">Context</label>
-      <div class="setting">
-        <select
-          id="iContext"
-          :value="contextValue"
-          :disabled="!editable"
-          aria-describedby="iContext-hint"
-          @change="setContext(($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">Default<template v-if="b.models.value"> ({{ b.models.value.lean_context ? "lean" : "full" }})</template></option>
-          <option value="full">Full</option>
-          <option value="lean">Lean</option>
-        </select>
-        <span v-if="saved === 'context'" class="saved"><Icon name="check" :size="14" /> Saved</span>
-        <span class="err">{{ contextError }}</span>
-        <span id="iContext-hint" class="hint">Lean: a short system prompt, only the allowed tools, no CLAUDE.md preloaded, a new session per step.</span>
-      </div>
-      <label for="iBudget">Budget, $</label>
+      <label for="dBudget">Budget, $</label>
       <div class="setting">
         <input
-          id="iBudget"
+          id="dBudget"
           type="number"
           min="0.01"
           step="any"
@@ -106,17 +89,39 @@ async function setBudget(e: Event): Promise<void> {
           placeholder="No limit"
           :value="item.budget_usd ?? ''"
           :disabled="!editable"
-          aria-describedby="iBudget-hint"
+          aria-describedby="dBudget-hint"
           @change="setBudget"
         />
         <span v-if="saved === 'budget'" class="saved"><Icon name="check" :size="14" /> Saved</span>
         <span class="err">{{ budgetError }}</span>
-        <span id="iBudget-hint" class="hint" :class="{ err: overBudget(item.spent_usd, item.budget_usd) }">
+        <span id="dBudget-hint" class="hint" :class="{ err: overBudget(item.spent_usd, item.budget_usd) }">
           Spent {{ formatUsd(item.spent_usd) }}<template v-if="overBudget(item.spent_usd, item.budget_usd)"> · limit reached: raise it, then retry</template>
           · {{ item.kind === "epic" ? "covers the epic and everything below it" : "covers this item and its children" }}
         </span>
       </div>
     </div>
+    <details class="advanced">
+      <summary>Advanced</summary>
+      <div class="settings">
+        <label for="dContext">Context</label>
+        <div class="setting">
+          <select
+            id="dContext"
+            :value="contextValue"
+            :disabled="!editable"
+            aria-describedby="dContext-hint"
+            @change="setContext(($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">Default<template v-if="b.models.value"> ({{ b.models.value.lean_context ? "lean" : "full" }})</template></option>
+            <option value="full">Full</option>
+            <option value="lean">Lean</option>
+          </select>
+          <span v-if="saved === 'context'" class="saved"><Icon name="check" :size="14" /> Saved</span>
+          <span class="err">{{ contextError }}</span>
+          <span id="dContext-hint" class="hint">Lean: a short system prompt, only the allowed tools, no CLAUDE.md preloaded, a new session per step.</span>
+        </div>
+      </div>
+    </details>
   </section>
 </template>
 
@@ -142,6 +147,17 @@ async function setBudget(e: Event): Promise<void> {
   flex-basis: 100%;
   font-size: var(--fs-sm);
   color: var(--text-muted);
+}
+.advanced {
+  margin-top: var(--s3);
+}
+.advanced summary {
+  cursor: pointer;
+  font-size: var(--fs-md);
+  padding: var(--s1) 0;
+}
+.advanced .settings {
+  margin-top: var(--s2);
 }
 .saved {
   display: inline-flex;

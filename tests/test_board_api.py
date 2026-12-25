@@ -1,6 +1,7 @@
 import httpx
 import pytest
 
+from app.db import WorkItem
 from app.board_api import board_page
 from app.api import app
 from app.config import settings
@@ -74,6 +75,7 @@ def test_projects_items_board_and_inbox(client):
     assert client.patch(f"/items/{backlog['id']}", json={"title": None}).status_code == 422
     models = client.get("/models").json()
     assert models["default"] == settings.default_model and "claude-sonnet-5-5" in models["models"]
+    assert models["terminal"] is False  # the board offers no command line then
     r = client.patch(f"/items/{backlog['id']}", json={"priority": 7, "model": "claude-sonnet-5-5"})
     assert (r.json()["priority"], r.json()["model"]) == (7, "claude-sonnet-5-5")
     assert client.patch(f"/items/{backlog['id']}", json={"priority": 101}).status_code == 422
@@ -302,6 +304,8 @@ def test_update_project_settings(client):
 def test_update_project_validation(client):
     assert client.patch("/projects/missing", json={"verify_command": "make test"}).status_code == 404
     before = client.post("/projects", json={"slug": "app", "repo": "acme/app", "base_branch": "main"}).json()
+    before["warning"] = None  # said once, on creation
+    before["waiting"] = 0
     for body in (
         {"slug": "x"},
         {"repo": "a/b"},
@@ -682,3 +686,19 @@ def test_events_wait_returns_empty_after_timeout(client):
     assert r.status_code == 200 and r.json()["events"] == []
     assert client.get("/projects/app/events", params={"wait": 301}).status_code == 422
     assert client.get("/projects/nope/events").status_code == 404
+
+
+def test_projects_count_what_waits_for_a_person(client):
+    for slug in ("app", "quiet"):
+        client.post("/projects", json={"slug": slug, "repo": f"acme/{slug}"})
+    item = client.post("/projects/app/items", json={"title": "Ask me", "start": True}).json()
+    assert [p["waiting"] for p in client.get("/projects").json()] == [0, 0]
+
+    async def ask():
+        engine = client.app.state.engine
+        async with engine.db.session() as s:
+            version = (await s.get_one(WorkItem, item["id"])).version
+        await engine.advance(item["id"], version, "needs_clarification")
+
+    client.portal.call(ask)
+    assert {p["slug"]: p["waiting"] for p in client.get("/projects").json()} == {"app": 1, "quiet": 0}

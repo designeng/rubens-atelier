@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { EventOut } from "../../api/types";
+import { stateLabel } from "../../format";
 
 // The story's transitions between workflow states.
 defineProps<{ events: EventOut[] }>();
@@ -13,7 +14,7 @@ defineProps<{ events: EventOut[] }>();
         <time :datetime="e.at" class="subtle">{{ new Date(e.at).toLocaleString() }}</time>
         <span>
           <!-- The verdict is the result of the step that ended (from_state), not the story's status. -->
-          {{ e.from_state || "created" }}<template v-if="e.verdict"> ({{ e.verdict }})</template> → <b>{{ e.to_state }}</b>
+          {{ e.from_state ? stateLabel(e.from_state) : "created" }}<template v-if="e.verdict"> ({{ e.verdict }})</template> → <b>{{ stateLabel(e.to_state) }}</b>
           <span class="subtle"> · {{ e.actor }}</span>
         </span>
       </li>

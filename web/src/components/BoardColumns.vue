@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import type { Column, ItemOut } from "../api/types";
 import { canShowMoreDone, useBoardStore } from "../composables/useBoard";
+import { AGENTS, filterBoard, isFiltering, NO_FILTER, reasons, type Filter } from "../filters";
 import { NARROW, useMedia } from "../media";
+import { toasts } from "../toasts";
+import { URGENCY_LEVELS } from "../urgency";
 import CardMenu from "./CardMenu.vue";
 import ItemCard from "./ItemCard.vue";
 import Icon from "./ui/Icon.vue";
@@ -19,7 +22,17 @@ const COLS: { col: Column; name: string; empty: string }[] = [
 const b = useBoardStore();
 const narrow = useMedia(NARROW);
 
-const count = (col: Column) => (col === "done" ? b.doneTotal.value : (b.board.value?.[col].length ?? 0));
+const filter = ref<Filter>({ ...NO_FILTER });
+watch(b.slug, () => (filter.value = { ...NO_FILTER }));
+const filtering = computed(() => isFiltering(filter.value));
+const shown = computed(() => (b.board.value ? filterBoard(b.board.value, filter.value) : null));
+const reasonChoices = computed(() => (b.board.value ? reasons(b.board.value) : []));
+const moreFilters = ref(false); // phones show the selects on demand
+// Done holds only the newest; a search can't find what isn't loaded.
+const doneUnsearched = computed(() => filtering.value && !!b.board.value && b.doneTotal.value > b.board.value.done.length);
+
+const total = (col: Column) => (col === "done" ? b.doneTotal.value : (b.board.value?.[col].length ?? 0));
+const count = (col: Column) => (filtering.value ? `${shown.value?.[col].length ?? 0}/${total(col)}` : total(col));
 
 // Phones show one column at a time. The first pick goes where attention is needed; then it is remembered for the tab session.
 const STORE_KEY = "board-column";
@@ -64,6 +77,14 @@ const DROPS: Record<string, (id: string) => Promise<void>> = {
   "working>failed": (id) => b.cancelItem(id),
   "needs_human>failed": (id) => b.cancelItem(id),
 };
+// Why a column doesn't take the card dropped on it.
+function refusal(from: Column, to: Column): string {
+  if (to === "needs_human" || to === "done") return "Stories get there by the workflow itself, not by moving them.";
+  if (from === "done") return "A finished story stays done.";
+  if (from === "needs_human") return "Open the story and answer it to send it on.";
+  if (from === "failed") return "Put it back in the backlog first.";
+  return "Cancel the story first, then put it back in the backlog.";
+}
 const dragged = ref<{ id: string; from: Column } | null>(null);
 const over = ref<Column | null>(null);
 const canDrop = (to: Column) => !!dragged.value && !!DROPS[`${dragged.value.from}>${to}`];
@@ -80,17 +101,28 @@ function dragEnd(): void {
   over.value = null;
 }
 function dragOver(e: DragEvent, to: Column): void {
-  if (!canDrop(to)) return;
-  e.preventDefault();
-  over.value = to;
+  if (!dragged.value || dragged.value.from === to) return;
+  e.preventDefault(); // every other column takes the drop, if only to say why not
+  over.value = canDrop(to) ? to : null;
 }
 function drop(e: DragEvent, to: Column): void {
-  if (!dragged.value || !canDrop(to)) return;
+  if (!dragged.value || dragged.value.from === to) return;
   e.preventDefault();
   const { id, from } = dragged.value;
   dragEnd();
-  DROPS[`${from}>${to}`](id);
+  const move = DROPS[`${from}>${to}`];
+  if (move) move(id);
+  else toasts.push(refusal(from, to));
 }
+// For the skip links: show the column and move the focus into it.
+async function focusColumn(col: Column): Promise<void> {
+  if (narrow.value) pick(col);
+  await nextTick();
+  const lane = document.querySelector<HTMLElement>(`#board .col[data-col="${col}"]`);
+  (lane?.querySelector<HTMLElement>(".card .open") ?? lane)?.focus();
+  lane?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+defineExpose({ focusColumn });
 const open = (id: string) => b.openItem(id).catch(b.fail);
 
 // Right click (or the Menu key) on a card: the story's actions without opening it.
@@ -120,6 +152,27 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
       <button type="button" class="btn primary" @click="emit('new-project')"><Icon name="plus" /> New project</button>
     </div>
     <template v-else>
+      <div v-if="b.board.value" class="filters" role="search">
+        <input v-model="filter.text" type="search" class="search" placeholder="Search titles or #issue" aria-label="Search titles or issue numbers" />
+        <button v-if="narrow" type="button" class="btn sm" :aria-expanded="moreFilters" @click="moreFilters = !moreFilters">Filters</button>
+        <template v-if="!narrow || moreFilters">
+          <select v-model="filter.reason" aria-label="Why it needs you">
+            <option value="">Any reason</option>
+            <option v-for="r in reasonChoices" :key="r" :value="r">{{ r }}</option>
+          </select>
+          <select v-if="b.employees.value.length" v-model="filter.who" aria-label="Who does it">
+            <option value="">Anyone</option>
+            <option :value="AGENTS">Coding agents</option>
+            <option v-for="e in b.employees.value" :key="e.id" :value="e.id">{{ e.name }}</option>
+          </select>
+          <select v-model="filter.urgency" aria-label="Urgency">
+            <option value="">Any urgency</option>
+            <option v-for="l in URGENCY_LEVELS" :key="l.value" :value="String(l.value)">{{ l.label }}</option>
+          </select>
+        </template>
+        <button v-if="filtering" type="button" class="btn sm ghost" @click="filter = { ...NO_FILTER }">Clear</button>
+        <span v-if="doneUnsearched" class="subtle">Done: only the newest {{ b.board.value.done.length }} are searched.</span>
+      </div>
       <div v-if="narrow" class="col-tabs tabs" role="tablist" aria-label="Board columns" @keydown="onTabKey">
         <button
           v-for="c in COLS"
@@ -146,6 +199,7 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
           :data-col="c.col"
           :aria-labelledby="`col-${c.col}`"
           :role="narrow ? 'tabpanel' : undefined"
+          tabindex="-1"
           @dragover="dragOver($event, c.col)"
           @dragleave="over === c.col && (over = null)"
           @drop="drop($event, c.col)"
@@ -165,9 +219,9 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
             </button>
           </h2>
           <div class="col-body">
-            <template v-if="b.board.value">
+            <template v-if="shown">
               <ItemCard
-                v-for="i in b.board.value[c.col]"
+                v-for="i in shown[c.col]"
                 :key="i.id"
                 :item="i"
                 :draggable="!narrow"
@@ -177,14 +231,14 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
                 @dragend="dragEnd"
                 @contextmenu="openMenu($event, i, c.col)"
               />
-              <p v-if="!b.board.value[c.col].length" class="col-empty">{{ c.empty }}</p>
+              <p v-if="!shown[c.col].length" class="col-empty">{{ filtering ? "Nothing matches." : c.empty }}</p>
               <button
-                v-if="c.col === 'done' && canShowMoreDone(b.doneTotal.value, b.board.value.done.length, b.doneLimit.value)"
+                v-if="c.col === 'done' && canShowMoreDone(b.doneTotal.value, b.board.value!.done.length, b.doneLimit.value)"
                 type="button"
                 class="btn ghost more"
                 @click="b.showMoreDone()"
               >
-                Show more · {{ b.doneTotal.value - b.board.value.done.length }} left
+                Show more · {{ b.doneTotal.value - b.board.value!.done.length }} left
               </button>
             </template>
             <template v-else>
@@ -204,6 +258,29 @@ function openMenu(e: MouseEvent, item: ItemOut, col: Column): void {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.filters {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4) 0;
+  font-size: var(--fs-md);
+}
+.search {
+  width: 260px;
+}
+#board.narrow .filters {
+  padding: var(--s2) var(--s3);
+}
+#board.narrow .search {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+#board.narrow .filters select {
+  flex: 1 1 100%;
 }
 .cols {
   flex: 1;

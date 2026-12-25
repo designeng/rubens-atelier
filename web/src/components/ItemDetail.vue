@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { ActionOut, ArtifactOut, RequestOut } from "../api/types";
-import { boardHash, useBoardStore, type ItemTab } from "../composables/useBoard";
+import { boardHash, itemHash, useBoardStore, type ItemTab } from "../composables/useBoard";
 import { draftKey, drafts } from "../drafts";
 import { unsettledActions } from "../employees";
-import { canCancel, canDelete, rerunReasons } from "../format";
+import { blockerRef, blockerTitles, canCancel, canDelete, rerunReasons, stateLabel } from "../format";
 import { urgencyLabel } from "../urgency";
 import ItemArtifacts from "./item/ItemArtifacts.vue";
 import ItemDecision from "./item/ItemDecision.vue";
@@ -67,7 +67,11 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   done: { label: "Done", tone: "ok" },
   failed: { label: "Failed", tone: "bad" },
 };
-const status = computed(() => (it.value ? STATUS[it.value.column] : null));
+// A story somebody stopped sits in the Failed column, but it didn't fail.
+const status = computed(() => {
+  if (!it.value) return null;
+  return it.value.state === "cancelled" ? { label: "Cancelled", tone: "" } : STATUS[it.value.column];
+});
 
 // Edit the story in place (the form is ItemEditForm); the header menu and the pencil open it.
 const editing = ref(false);
@@ -169,14 +173,19 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <header class="d-head">
       <div class="d-bar">
         <span v-if="status" class="chip" :class="status.tone">{{ status.label }}</span>
-        <span v-if="it.state && it.column !== 'backlog'" class="mono subtle">{{ it.state }}</span>
+        <span
+          v-if="it.state && it.column !== 'backlog' && status && stateLabel(it.state).toLowerCase() !== status.label.toLowerCase()"
+          class="subtle"
+          :class="{ mono: stateLabel(it.state) === it.state }"
+          >{{ stateLabel(it.state) }}</span
+        >
         <span class="spacer"></span>
         <button
           v-if="it.state === null"
           type="button"
           class="btn primary"
           :disabled="it.blocked.length > 0 || busy"
-          :title="it.blocked.length ? `Blocked by ${it.blocked.join(', ')}` : 'Start the workflow now'"
+          :title="it.blocked.length ? `Blocked by ${blockerTitles(it.blocked)}` : 'Start the workflow now'"
           @click="run(() => b.startItem(it!.id))"
         >
           <Icon name="play" /> Start
@@ -231,7 +240,13 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
         <a v-if="it.pr_url" :href="it.pr_url" target="_blank" rel="noopener" class="pr-link">
           <Icon name="pr" :size="13" /> Pull request <Icon name="external" :size="12" />
         </a>
-        <span v-if="it.blocked.length" class="chip">Blocked by {{ it.blocked.join(", ") }}</span>
+        <span v-if="it.blocked.length">
+          Blocked by
+          <template v-for="blocker in it.blocked.map(blockerRef)" :key="blocker.title">
+            <a v-if="blocker.id" class="item-link chip" :href="itemHash(blocker.id, 'overview', b.slug.value)">{{ blocker.title }}</a>
+            <span v-else class="chip">{{ blocker.title }}</span>
+          </template>
+        </span>
         <span v-if="it.ready" class="chip ok">Ready to start · blockers done</span>
       </div>
       <div class="tabs d-tabs" role="tablist" aria-label="Story sections" @keydown="onTabKey">
@@ -256,7 +271,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
     <div class="d-body">
       <section v-if="sessionTask" class="section session-section">
         <div class="section-title">
-          <Icon name="terminal" :size="14" /> Session<template v-if="sessionRun"> · {{ sessionRun.state }} · {{ sessionRun.role }}</template>
+          <Icon name="terminal" :size="14" /> Session<template v-if="sessionRun"> · {{ stateLabel(sessionRun.state) }} · {{ sessionRun.role }}</template>
           <span class="spacer"></span>
           <button type="button" class="btn ghost sm" @click="sessionTask = null"><Icon name="x" :size="14" /> Close session</button>
         </div>
@@ -271,7 +286,8 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
           :draft-key="decisionKey"
           :pr-url="it.pr_url"
           :latest-error="latestError"
-          :attention="it.attention?.text"
+          :attention="it.attention ?? null"
+          :artifacts="it.artifacts"
           :busy="busy"
           :unsettled="unsettled"
           :actions-href="actionsHref"
@@ -427,6 +443,12 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.55;
+}
+@media (min-width: 768px) {
+  .scrim,
+  .drawer {
+    top: var(--header-bottom, var(--header-h));
+  }
 }
 @media (max-width: 767px) {
   .drawer,

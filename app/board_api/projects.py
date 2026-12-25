@@ -57,6 +57,7 @@ async def create_project(body: ProjectIn, db: Db) -> ProjectOut:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, "repository is not granted to this installation"
             )
+    warning = await _check_repo(body.repo) if body.repo and not body.installation_id else None
     async with db.session() as s:
         project = Project(**body.model_dump())
         s.add(project)
@@ -64,7 +65,49 @@ async def create_project(body: ProjectIn, db: Db) -> ProjectOut:
             await s.commit()
         except IntegrityError:
             raise HTTPException(status.HTTP_409_CONFLICT, "project slug already exists") from None
-        return await _project_out(s, project)
+        return (await _project_out(s, project)).model_copy(update={"warning": warning})
+
+
+async def _check_repo(repo: str) -> str | None:
+    """Refuses a repository GitHub says the server's token can't use: it can't be changed later, so a
+    typo would only show when an agent fails. Returns why it couldn't be checked, None when it was."""
+
+    def refuse(why: str) -> HTTPException:
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, why)
+
+    try:
+        gh = GitHub(repo=repo)
+    except RuntimeError:
+        return f"The server has no GitHub token (HARNESS_GITHUB_TOKEN), so {repo} wasn't checked."
+    unchecked = f"GitHub didn't answer, so {repo} wasn't checked. If agents fail on it, check the name and the access."
+    try:
+        async with asyncio.timeout(10):
+            try:
+                await gh.get_repo(repo)
+            except httpx.HTTPStatusError as e:
+                code = e.response.status_code
+                if code == 401:
+                    raise refuse("GitHub refuses the server's token: it is wrong or has expired.") from None
+                if code == 403 and e.response.headers.get("x-ratelimit-remaining") != "0":
+                    raise refuse(f"GitHub refuses the server's token access to {repo}.") from None
+                if code == 301:
+                    raise refuse(f"{repo} has moved: write its current name.") from None
+                if code != 404:
+                    return unchecked
+                # GitHub hides private repositories: a wrong name and missing access look the same,
+                # unless it is the owner that doesn't exist.
+                owner = repo.split("/")[0]
+                if not await gh.owner_exists(owner):
+                    raise refuse(f"Wrong name: GitHub has no user or organization {owner}.") from None
+                raise refuse(
+                    f"The server's token can't see {repo}: either {owner} has no such repository "
+                    "(check the name), or the token has no access to it."
+                ) from None
+    except (httpx.HTTPError, TimeoutError):
+        return unchecked
+    finally:
+        await gh.aclose()
+    return None
 
 
 @router.get("/github/app")
@@ -93,13 +136,39 @@ async def installation_repositories(installation_id: int) -> list[dict]:
 async def list_models() -> dict:
     """Models the board offers for a story, and the one used when a story and its step set none;
     also whether agents run with lean context when the story doesn't say."""
-    return {"default": settings.default_model, "models": settings.models, "lean_context": settings.lean_context}
+    return {
+        "default": settings.default_model,
+        "models": settings.models,
+        "lean_context": settings.lean_context,
+        "terminal": settings.terminal_enabled,
+    }
 
 
 @router.get("/projects")
-async def list_projects(db: Db) -> list[ProjectOut]:
+async def list_projects(db: Db, engine: Eng) -> list[ProjectOut]:
     async with db.session() as s:
-        return [await _project_out(s, p) for p in await s.scalars(select(Project).order_by(Project.slug))]
+        waiting = await _waiting(s, engine)
+        return [
+            (await _project_out(s, p)).model_copy(update={"waiting": waiting.get(p.id, 0)})
+            for p in await s.scalars(select(Project).order_by(Project.slug))
+        ]
+
+
+async def _waiting(s, engine: Engine) -> dict[str, int]:
+    """By project id: the items in a human state, and the actions to approve or check."""
+    queries = [
+        select(EmployeeAction.project_id, func.count())
+        .where(EmployeeAction.status.in_((approvals.PENDING, approvals.UNKNOWN)))
+        .group_by(EmployeeAction.project_id)
+    ]
+    human = engine.states_where(lambda st: bool(st.human))
+    if human is not None:
+        queries.append(select(WorkItem.project_id, func.count()).where(human).group_by(WorkItem.project_id))
+    counts: dict[str, int] = {}
+    for query in queries:
+        for project_id, n in await s.execute(query):
+            counts[project_id] = counts.get(project_id, 0) + n
+    return counts
 
 
 @router.patch("/projects/{slug}")

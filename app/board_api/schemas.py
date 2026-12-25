@@ -61,6 +61,8 @@ class ProjectOut(Orm):
     scope_check: bool
     budget_usd: float | None
     spent_usd: float = 0.0
+    waiting: int = Field(default=0, description="Items and actions that wait for a person; set in the project list")
+    warning: str | None = Field(default=None, description="Set on creation when the repository couldn't be checked")
 
 
 class ItemIn(BaseModel):

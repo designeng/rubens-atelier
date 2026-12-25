@@ -26,6 +26,8 @@ export interface ProjectPatch {
 }
 
 export interface ProjectOut {
+  waiting?: number;
+  warning?: string | null;
   id: string;
   slug: string;
   repo: string | null; // null: no repository, only virtual employees work here
@@ -230,6 +232,7 @@ export interface Models {
   default: string;
   models: string[];
   lean_context: boolean; // the harness default for stories that don't set it
+  terminal?: boolean; // whether commands can be run in a story's workspace
 }
 
 export interface GitSnapshot {

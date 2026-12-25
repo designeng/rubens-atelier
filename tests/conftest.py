@@ -26,6 +26,7 @@ def _settings(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "workspaces_root", tmp_path / "workspaces")
     monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{tmp_path / 'factory.db'}")
     monkeypatch.setattr(settings, "github_token", "test-token")
+    monkeypatch.setattr(settings, "github_api_url", "http://127.0.0.1:9")  # nothing listens: no test reaches GitHub
     monkeypatch.setattr(settings, "notify_webhook_url", "")
     monkeypatch.setattr(notify, "plugins", [])  # a local .env may name some
     monkeypatch.setattr(settings, "api_token", "")  # HARNESS_API_TOKEN in the environment would demand auth

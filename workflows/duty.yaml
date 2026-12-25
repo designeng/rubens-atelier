@@ -16,17 +16,17 @@ states:
     next: {done: accept, needs_clarification: clarify, turn_limit: work, error: needs_human}
 
   clarify:
-    human: The employee has questions (see the employee artifact). Answer them in the comment.
+    human: The employee has questions. Answer them in the comment.
     options: [answered, abandon]
     next: {answered: work, abandon: cancelled}
 
   accept:
-    human: The result is ready (see the employee artifact). Accept it, or send it back with a comment.
+    human: The result is ready. Accept it, or send it back with a comment.
     options: [accept, rework, abandon]
     next: {accept: done, rework: work, abandon: cancelled}
 
   needs_human:
-    human: The employee is stuck (see the latest artifacts). Retry with a comment, or abandon.
+    human: The employee is stuck. Retry with a comment, or abandon.
     options: [retry, abandon]
     next: {retry: work, abandon: cancelled}
 

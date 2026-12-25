@@ -33,17 +33,21 @@ export function runUsage(r: RunOut): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
+// Workflow state names are the API's; the ones that say nothing to a person are shown in words.
+const STATE_LABELS: Record<string, string> = { awaiting_merge: "PR ready to merge", clarify: "Has questions", reflect: "Wrapping up" };
+export const stateLabel = (state: string): string => (Object.hasOwn(STATE_LABELS, state) ? STATE_LABELS[state] : state);
+
 // p: the item's `progress` from the API (only set while the item is in the working column);
 // paused: the scheduler's queue is paused, so a queued step waits for the operator, not a slot.
 export function progressSummary(p: Progress, now = Date.now(), paused = false): string {
-  if (p.kind === "check") return `waiting for ${p.step}`;
-  if (p.kind === "action") return `running ${p.step}`;
+  if (p.kind === "check") return `waiting for ${stateLabel(p.step)}`;
+  if (p.kind === "action") return stateLabel(p.step) === p.step ? `running ${p.step}` : stateLabel(p.step);
   if (!p.task_id) {
-    if (p.dispatched) return `${p.step} · slot taken, waiting for a worker`;
+    if (p.dispatched) return `${p.step} · waiting to start`;
     if (!p.queued) return `${p.step} · starting`;
     return paused ? `${p.step} · queued, the queue is paused` : `${p.step} · waiting for a free agent slot`;
   }
-  if (p.status === "queued") return `${p.step} · waiting for a worker`;
+  if (p.status === "queued") return `${p.step} · waiting to start`;
   const todos = p.todos ? `todos ${p.todos.filter((t) => t.status === "completed").length}/${p.todos.length}` : null;
   const context = p.context_tokens != null ? `context ${formatTokens(p.context_tokens)}` : null;
   return [p.step, p.turn != null ? `turn ${p.turn}/${p.max_turns}` : null, context, todos, elapsed(p.started_at, now)]
@@ -58,6 +62,20 @@ export function isRunning(p: Progress): boolean {
 
 // An agent step in the scheduler's queue: the operator may start it now (POST /items/{id}/run-now).
 export const canRunNow = (p: Progress): boolean => p.kind === "agent" && !!p.queued && !p.task_id;
+
+/** "owner/name" out of whatever was pasted from GitHub; anything else as typed. */
+export function repoFromInput(text: string): string {
+  const url = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/i;
+  const found = url.exec(text.trim());
+  return found ? `${found[1]}/${found[2]}` : text.trim();
+}
+
+/** The API names an unfinished blocker "Title (id)", or by the id alone if it is gone. */
+export function blockerRef(text: string): { id: string | null; title: string } {
+  const found = /^(.*) \(([0-9a-f]{32})\)$/s.exec(text);
+  return found ? { id: found[2], title: found[1] } : { id: null, title: text };
+}
+export const blockerTitles = (blocked: string[]): string => blocked.map((b) => blockerRef(b).title).join(", ");
 
 // What a person may do with a story, by the column it is in; the server enforces the same.
 export const canCancel = (col: Column): boolean => col === "backlog" || col === "working" || col === "needs_human";
@@ -106,6 +124,7 @@ export type Tone = "ok" | "bad" | "warn" | "info" | "muted";
 
 const BADGES: Record<string, [string, Tone]> = {
   pr: ["PR", "ok"],
+  done: ["RESULT READY", "ok"], // an employee's task, waiting to be accepted
   error: ["ERROR", "bad"],
   questions: ["QUESTION", "info"],
   needs_clarification: ["QUESTION", "info"],
@@ -140,7 +159,7 @@ export function rerunReasons(runs: RunOut[], events: EventOut[]): Map<string, st
     if (seen.has(r.state)) {
       const started = Date.parse(r.created_at);
       const entered = events.filter((e) => e.to_state === r.state && Date.parse(e.at) <= started).at(-1);
-      if (entered?.from_state) reasons.set(r.id, [entered.from_state, entered.verdict].filter(Boolean).join(": "));
+      if (entered?.from_state) reasons.set(r.id, [stateLabel(entered.from_state), entered.verdict].filter(Boolean).join(": "));
     }
     seen.add(r.state);
   }

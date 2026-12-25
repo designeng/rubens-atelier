@@ -101,9 +101,33 @@ const save = () =>
 
 const setStatus = (n: NoteOut, status: NoteOut["status"]) => guarded(() => b.api.updateNote(n.id, { status }));
 
+// A rejected proposal is only marked until the dialog closes, so that it can be taken back.
+const rejected = ref<string[]>([]);
+function reject(n: NoteOut) {
+  if (editing.value?.id === n.id) discard();
+  drafts.clear(noteKey(n));
+  rejected.value.push(n.id);
+}
+const unreject = (n: NoteOut) => (rejected.value = rejected.value.filter((id) => id !== n.id));
+async function onClose() {
+  const ids = rejected.value;
+  rejected.value = [];
+  if (!ids.length) return;
+  try {
+    await Promise.all(ids.map((id) => b.api.deleteNote(id)));
+    await b.refresh();
+  } catch (e) {
+    b.fail(e);
+  }
+}
+
 function remove(n: NoteOut) {
-  if (n.status !== "proposed" && !confirm(`Delete "${n.title}" for good? Archive keeps it.`)) return;
-  return guarded(() => b.api.deleteNote(n.id));
+  if (!confirm(`Delete "${n.title}" for good? Archive keeps it.`)) return;
+  return guarded(async () => {
+    await b.api.deleteNote(n.id);
+    if (editing.value?.id === n.id) discard();
+    drafts.clear(noteKey(n));
+  });
 }
 
 async function loadFrom() {
@@ -164,7 +188,7 @@ defineExpose({ open });
 </script>
 
 <template>
-  <AppDialog ref="dlg" title="Project memory" size="lg">
+  <AppDialog ref="dlg" title="Project memory" size="lg" @close="onClose">
     <p class="muted intro">
       Lessons agents of <b>{{ b.slug.value }}</b> read at the start of every fresh session. Agents may propose new ones; they wait
       here until you approve them.
@@ -174,6 +198,11 @@ defineExpose({ open });
       <h3 class="section-title">Proposed by agents · {{ proposed.length }}</h3>
       <ul class="notes">
         <li v-for="n in proposed" :key="n.id" class="note proposed">
+          <div v-if="rejected.includes(n.id)" class="row" role="status">
+            <span class="subtle">Rejected “{{ n.title }}”.</span>
+            <button type="button" class="btn link" @click="unreject(n)">Undo</button>
+          </div>
+          <template v-else>
           <div class="head">
             <b>{{ n.title }}</b>
             <span v-for="t in n.tags" :key="t" class="chip">{{ t }}</span>
@@ -187,8 +216,9 @@ defineExpose({ open });
           <div class="row actions">
             <button type="button" class="btn sm primary" :disabled="busy" @click="setStatus(n, 'active')"><Icon name="check" :size="14" /> Approve</button>
             <button type="button" class="btn sm" :disabled="busy" @click="edit(n)"><Icon name="pencil" :size="14" /> Edit</button>
-            <button type="button" class="btn sm" :disabled="busy" @click="remove(n)"><Icon name="x" :size="14" /> Reject</button>
+            <button type="button" class="btn sm" :disabled="busy" @click="reject(n)"><Icon name="x" :size="14" /> Reject</button>
           </div>
+          </template>
         </li>
       </ul>
     </section>

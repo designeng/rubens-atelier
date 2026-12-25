@@ -43,7 +43,8 @@ async function send(): Promise<void> {
       <label for="dAgentComment" class="subtle">Comment for the {{ progress.step }}</label>
       <textarea id="dAgentComment" v-model="comment" rows="2" maxlength="10000" placeholder="Also run the tests…"></textarea>
       <div class="comment-foot">
-        <span class="subtle">The current run finishes, then the {{ progress.step }} runs again to read this, at extra cost.</span>
+        <span v-if="progress.task_id" class="subtle">The current run finishes, then the {{ progress.step }} runs again to read this, at extra cost.</span>
+        <span v-else class="subtle">The {{ progress.step }} hasn't started yet. It reads this when it starts.</span>
         <button type="submit" class="btn sm" :disabled="!comment.trim() || sending">Send</button>
       </div>
     </form>

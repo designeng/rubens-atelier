@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from "vue";
 import type { ChatChannel, EmployeeOptions, EmployeeOut, MailRules } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
-import { mayPropose, slugOf } from "../../employees";
+import { mayPropose, slugOf, toolHelp, toolLabel } from "../../employees";
 import AppDialog from "../ui/AppDialog.vue";
 import Field from "../ui/Field.vue";
 import MailRulesFields from "./MailRulesFields.vue";
@@ -31,9 +31,14 @@ const mail = ref<MailRules>(noRules());
 const hasMail = computed(() => connectors.value.includes("mail") && props.options.connectors.some((c) => c.name === "mail" && c.configurable));
 
 const writes = computed(() => props.options.connectors.filter((c) => connectors.value.includes(c.name)).flatMap((c) => c.writes));
-const toolHint = (tool: string) => {
+// For a person; a connector from a plugin only has what it tells the agent.
+const toolRef = (tool: string) => {
   const [connector, name] = tool.split(".");
-  return props.options.connectors.find((c) => c.name === connector)?.tools[name] ?? "";
+  return { connector, tool: name };
+};
+const toolHint = (tool: string) => {
+  const { connector, tool: name } = toolRef(tool);
+  return toolHelp(toolRef(tool)) ?? props.options.connectors.find((c) => c.name === connector)?.tools[name] ?? "";
 };
 
 function open(e: EmployeeOut | null) {
@@ -41,7 +46,7 @@ function open(e: EmployeeOut | null) {
   editing.value = e;
   name.value = e?.name ?? "";
   slug.value = e?.slug ?? "";
-  role.value = e?.role ?? props.options.roles[0] ?? "";
+  role.value = e?.role ?? "";
   instructions.value = e?.instructions ?? "";
   connectors.value = [...(e?.connectors ?? [])];
   allowed.value = e ? mayPropose(e) : [];
@@ -94,13 +99,14 @@ defineExpose({ open });
         <Field label="Name" for="eName" hint="How it introduces itself.">
           <input id="eName" v-model="name" maxlength="100" required aria-describedby="eName-hint" @input="onName" />
         </Field>
-        <Field label="Slug" for="eSlug" hint="Lowercase latin letters, digits and dashes. Can't be changed later.">
+        <Field label="Short name" for="eSlug" hint="Used in links. Lowercase latin letters, digits and dashes. Can't be changed later.">
           <input id="eSlug" v-model="slug" required pattern="[a-z0-9][a-z0-9\-]*" maxlength="64" :disabled="!!editing" aria-describedby="eSlug-hint" />
         </Field>
       </div>
       <div class="field-row">
         <Field label="Role" for="eRole">
           <select id="eRole" v-model="role" required>
+            <option value="" disabled>Choose a role</option>
             <option v-for="r in options.roles" :key="r" :value="r">{{ r }}</option>
           </select>
         </Field>
@@ -124,11 +130,11 @@ defineExpose({ open });
         <p v-if="!options.connectors.length" class="subtle">None are loaded on the server (HARNESS_CONNECTORS).</p>
       </fieldset>
       <fieldset v-if="writes.length">
-        <legend>May propose</legend>
+        <legend>Can ask to do (you approve)</legend>
         <p class="hint">These change something outside. A person approves every single use.</p>
         <label v-for="t in writes" :key="t" class="check">
           <input v-model="allowed" type="checkbox" :value="t" />
-          <span>{{ t }} <span class="hint">{{ toolHint(t) }}</span></span>
+          <span>{{ toolLabel(toolRef(t)) }} <span class="hint">{{ toolHint(t) }}</span></span>
         </label>
       </fieldset>
       <fieldset>

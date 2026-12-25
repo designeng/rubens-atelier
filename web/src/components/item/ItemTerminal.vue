@@ -82,7 +82,10 @@ const githubChanges = computed(() => {
   </section>
   <section class="section">
     <div class="section-title">Terminal</div>
-    <TerminalBlock :item-id="item.id" />
+    <p v-if="b.models.value?.terminal === false" class="subtle">
+      The terminal is off on this server. Set <code>HARNESS_TERMINAL_ENABLED=true</code> to run commands here.
+    </p>
+    <TerminalBlock v-else :item-id="item.id" />
   </section>
 </template>
 

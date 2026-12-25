@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import type { ActionOut, Board, ConversationOut, EmployeeOptions, EmployeeOut, InviteOut, ItemOut, ScheduleOut } from "../../api/types";
 import { boardHash, itemHash, useBoardStore } from "../../composables/useBoard";
-import { dateTime, mayPropose, nextRun, workload } from "../../employees";
+import { dateTime, mayPropose, nextRun, toolLabel, workload } from "../../employees";
 import { attentionBadge, progressSummary } from "../../format";
 import { toasts } from "../../toasts";
 import Icon from "../ui/Icon.vue";
@@ -11,7 +11,7 @@ import EmployeeForm from "./EmployeeForm.vue";
 // One card per employee, always in the same order of parts: what it does now, what it needs from you,
 // what comes next, how it is set up.
 const props = defineProps<{ options: EmployeeOptions; conversations: ConversationOut[] }>();
-const emit = defineEmits<{ error: [text: string]; "new-item": [employee: string] }>();
+const emit = defineEmits<{ error: [text: string]; "new-item": [employee: string]; telegram: [] }>();
 const EMPTY: Board = { backlog: [], working: [], needs_human: [], done: [], failed: [] };
 const b = useBoardStore();
 const form = ref<InstanceType<typeof EmployeeForm>>();
@@ -34,6 +34,8 @@ async function load() {
 // The board polls while the page is visible; the cards follow it.
 watch(b.board, () => load().catch((e) => emit("error", message(e))), { immediate: true });
 
+// Without a bot an invite leads nowhere.
+const noBot = computed(() => props.options.chat_channels.some((c) => c.name === "telegram" && !c.configured));
 const cards = computed(() =>
   [...b.employees.value]
     .sort((x, y) => Number(y.active) - Number(x.active))
@@ -51,6 +53,19 @@ const cards = computed(() =>
     }),
 );
 
+// "Add an employee" elsewhere on the board leads here.
+function openAsked() {
+  if (!b.newEmployee.value) return;
+  b.newEmployee.value = false;
+  form.value?.open(null);
+}
+onMounted(openAsked);
+watch(b.newEmployee, openAsked, { flush: "post" });
+
+const toolName = (tool: string) => {
+  const [connector, name] = tool.split(".");
+  return toolLabel({ connector, tool: name });
+};
 const href = (i: ItemOut) => itemHash(i.id, "overview", b.slug.value, "employees");
 // The human states of workflows/duty.yaml, in words.
 const STATE_TEXT: Record<string, string> = { accept: "the result is ready to accept", clarify: "has questions" };
@@ -151,8 +166,8 @@ async function copy(text: string) {
             <dd>{{ c.e.model ?? `default${b.models.value ? ` (${b.models.value.default})` : ""}` }}</dd>
             <dt>Connectors</dt>
             <dd>{{ c.e.connectors.join(", ") || "none" }}</dd>
-            <dt>May propose</dt>
-            <dd>{{ c.proposes.join(", ") || "nothing, it only reads" }}</dd>
+            <dt>Can ask to do</dt>
+            <dd>{{ c.proposes.map(toolName).join(", ") || "nothing, it only reads" }}</dd>
             <dt>Chat channels</dt>
             <dd>{{ c.e.chat_channels.join(", ") || "off" }}</dd>
             <dt>Chats</dt>
@@ -177,14 +192,24 @@ async function copy(text: string) {
           </p>
         </div>
 
+        <p v-if="noBot && c.e.chat_channels.length" class="small muted">
+          Invites need the Telegram bot. <button type="button" class="btn link" @click="emit('telegram')">Set up the bot</button>
+        </p>
+
         <div class="row foot">
           <button type="button" class="btn sm" :disabled="!c.e.active" @click="emit('new-item', c.e.slug)"><Icon name="plus" :size="14" /> Give a task</button>
           <button type="button" class="btn sm" @click="form?.open(c.e)"><Icon name="pencil" :size="14" /> Edit</button>
           <button
             type="button"
             class="btn sm"
-            :disabled="busy || !c.e.active || !c.e.chat_channels.length"
-            :title="c.e.chat_channels.length ? 'A one-time link to talk to the employee in Telegram' : 'Turn on a chat channel in Edit first'"
+            :disabled="busy || !c.e.active || !c.e.chat_channels.length || noBot"
+            :title="
+              noBot
+                ? 'The Telegram bot isn\'t set up yet'
+                : c.e.chat_channels.length
+                  ? 'A one-time link to talk to the employee in Telegram'
+                  : 'Turn on a chat channel in Edit first'
+            "
             @click="createInvite(c.e)"
           >
             <Icon name="message" :size="14" /> Invite

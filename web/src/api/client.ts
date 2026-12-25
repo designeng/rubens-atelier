@@ -47,6 +47,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** For a request that didn't validate: one sentence per field, by the field's API name. */
+    readonly fields: Record<string, string> = {},
   ) {
     super(message);
     this.name = "ApiError";
@@ -55,8 +57,71 @@ export class ApiError extends Error {
 
 const seg = (s: string | number) => encodeURIComponent(String(s));
 
+const FIELD_NAMES: Record<string, string> = {
+  slug: "Short name",
+  repo: "Repository",
+  base_branch: "Base branch",
+  verify_command: "Test command",
+  title: "Title",
+  body: "Description",
+  name: "Name",
+  role: "Role",
+  instructions: "Instructions",
+  budget_usd: "Budget",
+  priority: "Urgency",
+  time: "Time",
+  at: "When",
+  weekdays: "Days",
+  content: "Note",
+};
+
+interface Invalid {
+  loc: (string | number)[];
+  type: string;
+  msg: string;
+  ctx?: Record<string, unknown>;
+}
+
+function problem(field: string, e: Invalid): string {
+  const limit = (key: string) => String(e.ctx?.[key] ?? "");
+  switch (e.type) {
+    case "string_pattern_mismatch":
+      if (field === "slug") return "use lowercase letters, digits and dashes, like my-shop";
+      if (field === "repo") return "write it as owner/name, like acme/shop";
+      return "this format isn't accepted";
+    case "missing":
+    case "string_too_short":
+      return "fill this in";
+    case "string_too_long":
+      return `at most ${limit("max_length")} characters`;
+    case "greater_than":
+      return `must be more than ${limit("gt")}`;
+    case "greater_than_equal":
+      return `must be at least ${limit("ge")}`;
+    case "less_than_equal":
+      return `must be at most ${limit("le")}`;
+    default:
+      return e.msg.replace(/^Value error, /, "");
+  }
+}
+
+/** FastAPI's list of validation errors in words. */
+export function fieldErrors(detail: Invalid[]): Record<string, string> {
+  return Object.fromEntries(
+    detail.map((e) => {
+      const field = String(e.loc.filter((part) => typeof part === "string" && part !== "body" && part !== "query").at(-1) ?? "");
+      const label = FIELD_NAMES[field] ?? field;
+      return [field, `${label}${label && ": "}${problem(field, e)}.`];
+    }),
+  );
+}
+
 async function apiError(res: Response): Promise<ApiError> {
   const detail: unknown = ((await res.json().catch(() => ({}))) as { detail?: unknown }).detail;
+  if (Array.isArray(detail) && detail.every((e) => Array.isArray((e as Invalid).loc))) {
+    const fields = fieldErrors(detail as Invalid[]);
+    return new ApiError(Object.values(fields).join(" "), res.status, fields);
+  }
   const msg = detail || res.statusText;
   return new ApiError(typeof msg === "string" ? msg : JSON.stringify(msg), res.status);
 }
@@ -98,11 +163,17 @@ export function createClient(
   onOk: () => void = () => {},
 ) {
   async function api<T>(path: string, method = "GET", body?: unknown, onHeaders?: (h: Headers) => void): Promise<T> {
-    const res = await fetchImpl(path, {
-      method,
-      headers: { "content-type": "application/json", authorization: `Bearer ${getToken()}` },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let res: Response;
+    try {
+      res = await fetchImpl(path, {
+        method,
+        headers: { "content-type": "application/json", authorization: `Bearer ${getToken()}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      throw new ApiError("Can't reach the server.", 0); // status 0: no answer at all
+    }
     if (!res.ok) throw await apiError(res);
     const data = (res.status === 204 ? undefined : await res.json()) as T;
     onHeaders?.(res.headers);
@@ -189,6 +260,7 @@ export function createClient(
       for (const [k, v] of Object.entries(f)) if (v !== undefined) q.set(k, String(v));
       return api<ActionOut[]>(`/projects/${seg(slug)}/actions${q.size ? `?${q}` : ""}`);
     },
+    getAction: (id: string) => api<ActionOut>(`/actions/${seg(id)}`),
     approveAction: (id: string, digest: string, by: string) =>
       api<ActionOut>(`/actions/${seg(id)}/approve`, "POST", { digest, by }),
     rejectAction: (id: string, comment: string, by: string) =>
@@ -201,6 +273,8 @@ export function createClient(
     closeConversation: (id: string) => api<void>(`/conversations/${seg(id)}/close`, "POST"),
     listSchedules: (slug: string) => api<ScheduleOut[]>(`/projects/${seg(slug)}/schedules`),
     createSchedule: (slug: string, s: ScheduleIn) => api<ScheduleOut>(`/projects/${seg(slug)}/schedules`, "POST", s),
+    updateSchedule: (id: string, patch: Partial<ScheduleIn> & { active?: boolean }) =>
+      api<ScheduleOut>(`/schedules/${seg(id)}`, "PATCH", patch),
     setScheduleActive: (id: string, active: boolean) => api<ScheduleOut>(`/schedules/${seg(id)}`, "PATCH", { active }),
     deleteSchedule: (id: string) => api<void>(`/schedules/${seg(id)}`, "DELETE"),
     getItem: (id: string) => api<ItemDetail>(`/items/${seg(id)}`),

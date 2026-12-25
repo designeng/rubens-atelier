@@ -5,10 +5,11 @@ import { useBoardStore } from "../composables/useBoard";
 import { draftKey, drafts } from "../drafts";
 import { DEFAULT_URGENCY, URGENCY_LEVELS } from "../urgency";
 import { budgetValue } from "../format";
+import { useFormErrors } from "../formErrors";
 import AppDialog from "./ui/AppDialog.vue";
 import Field from "./ui/Field.vue";
 
-const emit = defineEmits<{ created: [] }>();
+const emit = defineEmits<{ created: []; "add-employee": [] }>();
 const b = useBoardStore();
 const dlg = ref<InstanceType<typeof AppDialog>>();
 const title = ref("");
@@ -19,7 +20,14 @@ const model = ref("");
 const employees = ref<EmployeeOut[]>([]);
 const employee = ref(""); // slug; "" = the coding agents
 const hasRepo = computed(() => !!b.projects.value.find((p) => p.slug === b.slug.value)?.repo);
-const err = ref("");
+const { err, fields, reset, show, fail } = useFormErrors({ title: "iTitle", budget_usd: "iBudget" });
+const asked = ref(false); // the employees have arrived
+// No repository and no employee: there is nobody to do a story, which is said before anything is typed.
+const nobody = computed(() => asked.value && !hasRepo.value && !employees.value.length);
+function addEmployee() {
+  dlg.value?.close();
+  emit("add-employee");
+}
 const busy = ref(false);
 const busyStart = ref(true);
 
@@ -61,15 +69,17 @@ function open(initialTitle = "", initialEmployee = "") {
   budget.value = draft?.budget ?? "";
   urgency.value = draft?.urgency ?? DEFAULT_URGENCY;
   model.value = draft?.model ?? "";
-  err.value = "";
+  reset();
   employee.value = "";
   employees.value = [];
+  asked.value = false;
   const slug = b.slug.value;
   b.api
     .listEmployees(slug)
     .then((list) => {
       if (b.slug.value !== slug) return;
       employees.value = list.filter((e) => e.active);
+      asked.value = true;
       if (employees.value.some((e) => e.slug === wanted)) employee.value = wanted!;
       else if (!hasRepo.value) employee.value = employees.value[0]?.slug ?? "";
     })
@@ -79,12 +89,9 @@ function open(initialTitle = "", initialEmployee = "") {
 }
 
 async function create(start: boolean) {
+  reset();
   const t = title.value.trim();
-  if (!t) {
-    err.value = "Title is required";
-    document.getElementById("iTitle")?.focus();
-    return;
-  }
+  if (!t) return show({ title: "Title: fill this in." });
   if (!hasRepo.value && !employee.value) {
     err.value = "This project has no repository: add a virtual employee first";
     return;
@@ -104,7 +111,7 @@ async function create(start: boolean) {
     discard();
     emit("created");
   } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e);
+    fail(e);
   } finally {
     busy.value = false;
   }
@@ -115,9 +122,13 @@ defineExpose({ open });
 
 <template>
   <AppDialog ref="dlg" :title="`New story in ${b.slug.value}`" size="md">
-    <form id="newItemForm" novalidate @submit.prevent="create(true)">
-      <Field label="Title" for="iTitle">
-        <input id="iTitle" v-model="title" maxlength="300" required :aria-invalid="!!err && !title.trim()" />
+    <div v-if="nobody" class="note" role="status">
+      This project has no repository, so a virtual employee has to do the work, and it has none yet.
+      <button type="button" class="btn sm" @click="addEmployee">Add an employee</button>
+    </div>
+    <form id="newItemForm" novalidate @submit.prevent="create(true)" @input="reset">
+      <Field label="Title" for="iTitle" :error="fields.title">
+        <input id="iTitle" v-model="title" maxlength="300" required :aria-invalid="!!fields.title" />
       </Field>
       <Field label="Description" for="iBody" hint="What to build and how to tell it is done (acceptance criteria).">
         <textarea id="iBody" v-model="body" rows="8" aria-describedby="iBody-hint"></textarea>
@@ -134,11 +145,11 @@ defineExpose({ open });
             <option v-for="l in URGENCY_LEVELS" :key="l.value" :value="l.value">{{ l.label }}</option>
           </select>
         </Field>
-        <Field label="Budget, $" for="iBudget" hint="Empty: no limit.">
+        <Field label="Budget, $" for="iBudget" hint="Empty: no limit." :error="fields.budget_usd">
           <input id="iBudget" v-model="budget" type="number" min="0.01" step="any" placeholder="No limit" aria-describedby="iBudget-hint" />
         </Field>
       </div>
-      <Field label="Model" for="iModel" hint="Empty: the harness default. Can be changed later.">
+      <Field label="Model" for="iModel" hint="Empty: the default. Can be changed later.">
         <select id="iModel" v-model="model" aria-describedby="iModel-hint">
           <option value="">Default<template v-if="b.models.value"> ({{ b.models.value.default }})</template></option>
           <option v-for="m in b.models.value?.models ?? []" :key="m" :value="m">{{ m }}</option>
@@ -148,10 +159,10 @@ defineExpose({ open });
     <template #footer>
       <span class="err" role="alert">{{ err }}</span>
       <button type="button" class="btn" @click="discard()">{{ typed ? "Discard" : "Cancel" }}</button>
-      <button type="button" class="btn" :disabled="busy" title="Add to the backlog without starting" @click="create(false)">
+      <button type="button" class="btn" :disabled="busy || nobody" title="Add to the backlog without starting" @click="create(false)">
         <span v-if="busy && !busyStart" class="spin"></span>Create
       </button>
-      <button type="submit" form="newItemForm" class="btn primary" :disabled="busy">
+      <button type="submit" form="newItemForm" class="btn primary" :disabled="busy || nobody">
         <span v-if="busy && busyStart" class="spin"></span>Create &amp; start
       </button>
     </template>

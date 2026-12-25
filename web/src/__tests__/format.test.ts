@@ -47,7 +47,7 @@ describe("progressSummary", () => {
     );
     expect(progressSummary({ step: "implement", kind: "agent", queued: false }, now)).toBe("implement · starting");
     expect(progressSummary({ step: "implement", kind: "agent", queued: false, dispatched: true }, now)).toBe(
-      "implement · slot taken, waiting for a worker",
+      "implement · waiting to start",
     );
     expect(progressSummary({ step: "review", kind: "agent", queued: true }, now, true)).toBe(
       "review · queued, the queue is paused",
@@ -82,9 +82,9 @@ describe("progressSummary", () => {
     );
   });
 
-  it("says a created run waits for a worker", () => {
+  it("says a created run waits to start", () => {
     expect(progressSummary({ step: "plan", kind: "agent", task_id: "t1", status: "queued" }, now)).toBe(
-      "plan · waiting for a worker",
+      "plan · waiting to start",
     );
   });
 });
