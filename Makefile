@@ -3,7 +3,7 @@
 RUN = uv run --env-file .env
 PORT ?= 8000
 
-.PHONY: help sync infra migrate revision prune-index api worker beat chat dev stop test test-sandbox lint web-build web-dev web-test mcp clean-branches release
+.PHONY: help sync infra migrate revision prune-index api worker beat chat dev stop test test-sandbox lint web-build web-dev web-test mcp clean-branches clean-worktrees release
 
 help:
 	@echo "make sync   git pull --rebase, then git push; stops and lists the files on conflict"
@@ -129,6 +129,24 @@ clean-branches:
 		git branch -D "$$b" || echo "Failed to delete $$b"; found=1; \
 	done; \
 	if [ "$$found" = 0 ]; then echo "No merged local branches to delete."; fi
+
+clean-worktrees:
+	@set -e; \
+	git fetch --prune origin; \
+	git rev-parse -q --verify "$(BASE)^{commit}" >/dev/null || { echo "Нет такого коммита: $(BASE)"; exit 1; }; \
+	git worktree prune; \
+	current=$$(git rev-parse --show-toplevel); \
+	git worktree list --porcelain | awk '/^worktree /{n++; if (n > 1) print substr($$0,10)}' | { \
+		found=0; \
+		while IFS= read -r path; do \
+			[ "$$path" != "$$current" ] || continue; \
+			git merge-base --is-ancestor "$$(git -C "$$path" rev-parse HEAD)" "$(BASE)" || continue; \
+			changes=$$(git -C "$$path" status --porcelain) || { echo "Пропущен $$path (git status не выполнился)"; continue; }; \
+			if [ -n "$$changes" ]; then echo "Пропущен $$path (есть незакоммиченные или неотслеживаемые файлы)"; continue; fi; \
+			if git worktree remove "$$path"; then echo "Удалён $$path"; found=1; else echo "Пропущен $$path (не удалось удалить)"; fi; \
+		done; \
+		if [ "$$found" = 0 ]; then echo "Нет worktree для удаления."; fi; \
+	}
 
 # Tags the tip of origin/main (not the local branch) and publishes a GitHub release with notes
 # generated from the merged PRs since the previous tag. Needs gh, authenticated.
