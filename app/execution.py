@@ -9,16 +9,17 @@ import contextlib
 import json
 import logging
 import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import gitops, issue_flow, verify
+from . import gitops, hooks, issue_flow, verify
 from .config import settings
 from .github import GitHub
 from .models import FailureReason, TaskCreate, TaskStatus
-from .providers import run_routed
+from .providers import route, run_routed
 from .runner import AgentOutcome, AgentRunner, Emit, add_usage
 from .scheduler import record_rate_limit
 from .store import TaskStore, describe_tool
@@ -83,6 +84,16 @@ async def prepare_workspace(
     return Workspace(cwd, spec.prompt)
 
 
+async def task_hooks(store: TaskStore, spec: TaskCreate, cwd: Path, scratch: Path) -> list[hooks.Hook]:
+    """The board's hooks as this task's agent gets them: sandboxed, and none for those that can't run them."""
+    if spec.employee or route(spec.model or settings.default_model).provider == "codex":
+        return []
+    return [
+        h.model_copy(update={"command": verify.hook_command(h.command, cwd, scratch)})
+        for h in await hooks.active(store.r)
+    ]
+
+
 async def run_agent(
     spec: TaskCreate, prompt: str, cwd: Path, resume: str | None, runner: AgentRunner, emit: Emit, store: TaskStore
 ) -> AgentOutcome:
@@ -102,7 +113,7 @@ async def run_with_verify(
     """Run the agent, then the verify command; on failure resume the same session
     with the output until it passes or attempts run out."""
     command = spec.verify_command or (settings.issue_verify_command if spec.issue else None)
-    if command and (reason := await verify.unavailable(ws.cwd)):
+    if (command or spec.hooks) and (reason := await verify.unavailable(ws.cwd)):
         failed = FailureReason.verify_failed
         return AgentOutcome(ws.resume, None, True, reason, cost_usd=0.0, num_turns=0, failure=failed)
 
@@ -167,7 +178,9 @@ async def execute_task(
             await fail(TaskStatus.failed, f"workspace setup failed: {e}", FailureReason.workspace)
             return
         await store.set_fields(task_id, workspace=str(ws.cwd))
-        await _run(task_id, spec, ws, store, worker_id, runner, gh, fail)
+        with tempfile.TemporaryDirectory(prefix="hooks-") as scratch:
+            spec = spec.model_copy(update={"hooks": await task_hooks(store, spec, ws.cwd, Path(scratch))})
+            await _run(task_id, spec, ws, store, worker_id, runner, gh, fail)
     finally:
         if gh:
             await gh.aclose()

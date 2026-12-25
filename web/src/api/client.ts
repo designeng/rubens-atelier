@@ -13,6 +13,7 @@ import type {
   GithubApp,
   GitSnapshot,
   Health,
+  Hook,
   ImportResult,
   InviteOut,
   ItemDetail,
@@ -236,6 +237,8 @@ export function createClient(
     createNote: (slug: string, note: NoteIn) => api<NoteOut>(`/projects/${seg(slug)}/notes`, "POST", note),
     updateNote: (id: string, patch: Partial<NoteIn> & { status?: NoteStatus }) =>
       api<NoteOut>(`/notes/${seg(id)}`, "PATCH", patch),
+    getHooks: () => api<{ hooks: Hook[] }>("/hooks"),
+    saveHooks: (hooks: Hook[]) => api<{ hooks: Hook[] }>("/hooks", "PUT", { hooks }),
     deleteNote: (id: string) => api<void>(`/notes/${seg(id)}`, "DELETE"),
     copyNotes: (slug: string, body: { from_project: string; note_ids: string[]; tags: string[] }) =>
       api<CopyNotesResult>(`/projects/${seg(slug)}/notes/copy`, "POST", body),

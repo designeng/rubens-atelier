@@ -307,6 +307,12 @@ The token can instead be saved on the board (More → Telegram bot…). Set `HAR
 
 **Your own**: a module with `create()` that returns a `Channel` (see [app/channels/__init__.py](app/channels/__init__.py); `telegram.py` is a short example). Put it in `app/channels/` and use its name, or install it anywhere the services can import it and use the dotted path, e.g. `["acme_harness.sms"]`.
 
+## Agent hooks
+
+**Agent hooks…** in the board's **More** menu (or `GET` / `PUT /hooks`) edits one list of [Claude Code hooks](https://code.claude.com/docs/en/hooks) for every project: a shell command on `PreToolUse`, `PostToolUse`, `Stop` or `SessionStart`, with a tool matcher and a timeout. It gets the event as JSON on stdin, and exit code 2 blocks the action and shows the agent its stderr. A change applies to tasks started after it.
+
+Hooks of the repository's own `.claude/settings.json` still run as before (not with lean context); the board's run in lean context too. Codex stories and virtual employees get none. A board hook runs in the verify command's sandbox with the same short environment (`HARNESS_VERIFY_ENV`), so it needs the Codex CLI: while hooks are enabled and the sandbox can't start, Claude runs fail before the agent does. `HARNESS_VERIFY_SANDBOX=false` (or `HARNESS_SANDBOX=false`) runs hooks unconfined.
+
 ## Security
 
 The agent has Bash, and issue text can come from an outsider. Keep in mind:

@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .hooks import Hook
+
 
 class TaskStatus(StrEnum):
     queued = "queued"
@@ -88,6 +90,8 @@ class TaskCreate(BaseModel):
     resume_session: str | None = None
 
     employee: EmployeeRef | None = None
+    # Set by the worker from the board's list (app/hooks.py); whatever a client sends is replaced.
+    hooks: list[Hook] = []
     system_prompt: str | None = None
     lean_context: bool | None = None  # default: settings.lean_context
     model: str | None = None

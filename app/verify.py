@@ -10,6 +10,7 @@ is limited to `allowed_domains`, so neither Redis, Postgres nor the API can be r
 
 import asyncio
 import os
+import shlex
 import shutil
 import signal
 import tempfile
@@ -69,25 +70,45 @@ def sandbox_argv(command: str, cwd: Path, tmp: Path) -> list[str]:
     return args + ["--", "/bin/sh", "-c", PROXY_FIXUP + command]
 
 
+def sandbox_env(scratch: Path) -> tuple[dict[str, str], Path]:
+    """The variables a sandboxed command gets besides `environment()`, and its TMPDIR, both under
+    `scratch`, which must be outside everything the sandbox may write."""
+    tmp, home = scratch / "tmp", scratch / "codex"
+    tmp.mkdir(exist_ok=True)
+    home.mkdir(exist_ok=True)
+    cache = uv_cache_dir().parent
+    return {
+        "CODEX_HOME": str(home),  # empty: neither the host user's config nor a trusted project's
+        "TMPDIR": str(tmp),
+        "UV_CACHE_DIR": str(uv_cache_dir()),
+        "UV_PYTHON_INSTALL_DIR": str(cache / "python"),
+        "XDG_CACHE_HOME": str(cache),
+        "npm_config_cache": str(cache / "npm"),
+    }, tmp
+
+
+def hook_command(command: str, cwd: Path, scratch: Path) -> str:
+    """A hook's command as Claude Code should start it: in the same sandbox, with the same short
+    environment. Its stdin (the event's JSON) and exit code pass through. Values of the worker's
+    variables are expanded by the hook's shell, so none appears on a command line here."""
+    if not sandboxed():
+        return command
+    cwd = cwd.resolve()
+    extra, tmp = sandbox_env(scratch.resolve())
+    names = (*BASE_ENV, *settings.verify_env, "CLAUDE_PROJECT_DIR")
+    passed = " ".join(f'${{{n}+{n}="${n}"}}' for n in names if n.isidentifier())
+    argv = [f"{k}={v}" for k, v in extra.items()] + sandbox_argv(command, cwd, tmp)
+    return f"exec env -i {passed} {shlex.join(argv)}"
+
+
 async def run(command: str, cwd: Path, timeout: float) -> tuple[int, str]:
     """Exit code (124 on timeout) and combined output."""
     cwd = cwd.resolve()
     with tempfile.TemporaryDirectory(prefix="verify-") as scratch:
         env = environment()
         if sandboxed():
-            root = Path(scratch).resolve()
-            tmp, home = root / "tmp", root / "codex"
-            tmp.mkdir()
-            home.mkdir()
-            cache = uv_cache_dir().parent
-            env |= {
-                "CODEX_HOME": str(home),  # empty: neither the host user's config nor a trusted project's
-                "TMPDIR": str(tmp),
-                "UV_CACHE_DIR": str(uv_cache_dir()),
-                "UV_PYTHON_INSTALL_DIR": str(cache / "python"),
-                "XDG_CACHE_HOME": str(cache),
-                "npm_config_cache": str(cache / "npm"),
-            }
+            extra, tmp = sandbox_env(Path(scratch).resolve())
+            env |= extra
             argv = sandbox_argv(command, cwd, tmp)
         else:
             argv = ["/bin/sh", "-c", command]

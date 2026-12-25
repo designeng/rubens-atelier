@@ -25,6 +25,7 @@ from claude_agent_sdk import (
 )
 
 from .config import ROOT, settings
+from .hooks import claude_settings
 from .models import EmployeeRef, FailureReason, TaskCreate
 from .toolbox import servers
 
@@ -282,7 +283,10 @@ def build_options(
         allowed_tools=allowed,
         sandbox=sandbox_settings() if settings.sandbox else None,
         disallowed_tools=spec.disallowed_tools or [],
-        settings=json.dumps({"permissions": {"deny": secret_read_rules()}}),
+        settings=json.dumps(
+            {"permissions": {"deny": secret_read_rules()}}
+            | ({"hooks": claude_settings(spec.hooks)} if spec.hooks else {})
+        ),
         max_turns=spec.max_turns or settings.default_max_turns,
         max_budget_usd=spec.max_budget_usd or settings.default_max_budget_usd,
         output_format={"type": "json_schema", "schema": spec.output_schema} if spec.output_schema else None,
