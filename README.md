@@ -233,13 +233,13 @@ A token is issued for one project repository and reissued 5 minutes before it ex
 
 ## Sign in with GitHub
 
-People can sign in to the board with GitHub instead of sharing `HARNESS_API_TOKEN`, and the history then names who started, answered or approved.
+People can sign in to the board with GitHub instead of sharing `HARNESS_API_TOKEN`, and the history then names who started, answered or approved. This is for a shared server and works only over HTTPS: with `HARNESS_GITHUB_CLIENT_ID` set and `HARNESS_PUBLIC_URL` not `https://…` the harness refuses to start. On your own machine use the token.
 
 1. In the GitHub App's settings (or a new OAuth app) add the callback URL `<HARNESS_PUBLIC_URL>/auth/github/callback` and generate a client secret.
 2. Set `HARNESS_GITHUB_CLIENT_ID`, `HARNESS_GITHUB_CLIENT_SECRET`, `HARNESS_GITHUB_ALLOWED_USERS` (JSON list of logins) and `HARNESS_PUBLIC_URL`, then restart the API.
 3. Open the board at `HARNESS_PUBLIC_URL` and press "Sign in with GitHub".
 
-Every allowed login has full access: there are no roles, and permissions on the repositories are not checked. Removing a login from the list ends its sessions at the next request. The token keeps working for the MCP server, scripts and `/metrics`; with login on, requests from this machine without either are refused, so set the token if you use the MCP server. The board terminal still requires the token to be set. For `make web-dev` set `HARNESS_PUBLIC_URL=http://localhost:5173` and register that callback URL.
+Every allowed login has full access: there are no roles, and permissions on the repositories are not checked. Removing a login from the list ends its sessions at the next request. The token keeps working for the MCP server, scripts and `/metrics`; with login on, requests from this machine without either are refused, so set the token if you use the MCP server. The board terminal still requires the token to be set.
 
 ## GitHub webhook
 

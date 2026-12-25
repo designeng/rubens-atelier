@@ -132,8 +132,7 @@ def _callback_url() -> str:
 
 def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
     response.set_cookie(
-        name, value, max_age=max_age, httponly=True, samesite="lax",
-        secure=_public_origin().startswith("https:"),
+        name, value, max_age=max_age, httponly=True, samesite="lax", secure=True,
     )
 
 

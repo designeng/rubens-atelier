@@ -3,6 +3,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from pydantic import Field, ValidationError, model_validator
@@ -77,12 +78,12 @@ class Settings(BaseSettings):
     api_token: str = ""
     # Sign-in to the board with GitHub, next to the token: the client id and secret of the GitHub App
     # (or of an OAuth app) whose callback URL is <public_url>/auth/github/callback. Empty = off. Only
-    # the allowed logins get in, and each of them may do everything.
+    # the allowed logins get in, and each of them may do everything. Only with an https public_url.
     github_client_id: str = ""
     github_client_secret: str = ""
     github_allowed_users: list[str] = []
     github_web_url: str = "https://github.com"
-    # Where people open the board: scheme and host.
+    # Where people open the board for GitHub sign-in: scheme and host.
     public_url: str = "http://localhost:8000"
     session_ttl_hours: float = Field(default=168, gt=0)
     # Where the MCP server (python -m app.mcp_server) reaches the HTTP API; it sends `api_token`.
@@ -188,6 +189,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 "HARNESS_GITHUB_CLIENT_ID needs HARNESS_GITHUB_CLIENT_SECRET and HARNESS_GITHUB_ALLOWED_USERS"
             )
+        url = urlsplit(self.public_url)
+        if self.github_client_id and not (url.scheme == "https" and url.netloc):
+            raise ValueError("GitHub login works only over HTTPS: set HARNESS_PUBLIC_URL to https://<host>")
         return self
 
     @model_validator(mode="after")

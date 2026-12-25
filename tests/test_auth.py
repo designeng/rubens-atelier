@@ -6,16 +6,17 @@ import pytest
 from app import auth
 from app.config import Settings, settings
 
-ORIGIN = {"Origin": "http://localhost:8000"}
+ORIGIN = {"Origin": "https://factory.example"}
 
 
 @pytest.fixture
-def login_on(monkeypatch):
+def login_on(client, monkeypatch):
+    client.base_url = "https://factory.example"  # the cookies are Secure
     for name, value in [
         ("github_client_id", "Iv1.abc"),
         ("github_client_secret", "shh"),
         ("github_allowed_users", ["Octocat"]),
-        ("public_url", "http://localhost:8000"),
+        ("public_url", "https://factory.example"),
         ("api_token", "s3cret"),
     ]:
         monkeypatch.setattr(settings, name, value)
@@ -39,9 +40,9 @@ def test_sign_in_and_out(client, login_on, monkeypatch):
     _github(monkeypatch)
     assert client.get("/projects").status_code == 401  # even from this machine
     r = _sign_in(client)
-    assert r.headers["location"] == "http://localhost:8000/board"
+    assert r.headers["location"] == "https://factory.example/board"
     cookie = next(c for c in r.headers.get_list("set-cookie") if c.startswith(auth.SESSION_COOKIE))
-    assert "HttpOnly" in cookie and "SameSite=lax" in cookie
+    assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Secure" in cookie
     assert client.get("/auth/me").json()["user"] == "octocat"
     assert client.get("/projects").status_code == 200
 
@@ -109,3 +110,11 @@ async def test_github_user(login_on):
 def test_login_needs_a_secret_and_a_list():
     with pytest.raises(ValueError, match="ALLOWED_USERS"):
         Settings(github_client_id="x", github_client_secret="y", _env_file=None)
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8000", "http://factory.example", "factory.example"])
+def test_login_needs_https(url):
+    with pytest.raises(ValueError, match="only over HTTPS"):
+        Settings(
+            github_client_id="x", github_client_secret="y", github_allowed_users=["a"], public_url=url, _env_file=None
+        )
