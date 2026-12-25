@@ -37,8 +37,8 @@ describe("elapsed", () => {
 
 describe("progressSummary", () => {
   it("describes checks and actions", () => {
-    expect(progressSummary({ step: "ci", kind: "check" }, now)).toBe("waiting for ci");
-    expect(progressSummary({ step: "open_pr", kind: "action" }, now)).toBe("running open_pr");
+    expect(progressSummary({ step: "ci", kind: "check" }, now)).toBe("waiting for CI checks");
+    expect(progressSummary({ step: "open_pr", kind: "action" }, now)).toBe("Opening the PR");
   });
 
   it("describes an agent step without a run", () => {
@@ -153,7 +153,7 @@ describe("rerunReasons", () => {
       ev("implement", "sync_base", "done", "2026-10-29T21:19:50Z"),
       ev("sync_base", "review", "done", "2026-10-29T21:19:51Z"),
     ];
-    expect([...rerunReasons(runs, events)]).toEqual([["i2", "sync_base: conflict"]]);
+    expect([...rerunReasons(runs, events)]).toEqual([["i2", "Updating from base: conflict"]]);
   });
 });
 

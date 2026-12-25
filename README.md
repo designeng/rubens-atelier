@@ -70,7 +70,7 @@ The Docker image builds the board itself in a Node stage.
 | `POST` | `/tasks/{id}/cancel` | Cancel: a queued task is removed at once, a running one stops within about 2 seconds |
 | `GET` | `/tasks?status=` | Task list |
 
-Above the columns the board has a search by title or issue number and filters by reason, employee and urgency; the project menu shows how many decisions wait in each project. Workflow states read as words there: `awaiting_merge` is "PR ready to merge", `clarify` "Has questions", `reflect` "Wrapping up".
+Above the columns the board has a search by title or issue number and filters by reason, employee and urgency; the project menu shows how many decisions wait in each project. The states of the shipped workflows read as words there (`awaiting_merge` is "PR ready to merge", `needs_human` "Stuck"); a custom workflow's own state names are shown as they are.
 
 On the board, **Session** (in a story's "Now" block and next to each run on its Runs tab) shows an agent run's full session: prompt, text, thinking, tool calls with their results, verify output and the result. It reads `/tasks/{id}/stream` and updates live until the run ends, reconnecting from the last event if the connection drops. Event strings are clipped at 8000 characters. Factory runs stay viewable after Redis expires them, from the Postgres archive (see below).
 

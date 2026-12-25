@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RunOut } from "../../api/types";
-import { formatUsd, runUsage, stateLabel } from "../../format";
+import { formatUsd, runUsage, stateLabel, verdictLabel } from "../../format";
 import Icon from "../ui/Icon.vue";
 
 // Each agent step of the story, with a way into its session.
@@ -20,7 +20,7 @@ const emit = defineEmits<{ "toggle-session": [taskId: string] }>();
             r.status
           }}</span>
           <span class="muted">{{ r.role }}</span>
-          <span v-if="r.verdict" class="muted">→ {{ r.verdict }}</span>
+          <span v-if="r.verdict" class="muted">→ {{ verdictLabel(r.verdict) }}</span>
           <span class="spacer"></span>
           <span v-if="r.cost_usd != null" class="cost">{{ formatUsd(r.cost_usd) }}</span>
           <button

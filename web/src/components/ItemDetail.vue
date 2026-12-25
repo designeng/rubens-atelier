@@ -206,7 +206,7 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
         </button>
       </div>
       <div class="d-meta">
-        <span v-if="it.kind !== 'story' || it.workflow !== 'story'">{{ it.kind }} · {{ it.workflow }}</span>
+        <span v-if="it.kind !== 'story' || !['story', 'duty'].includes(it.workflow)">{{ it.kind }} · {{ it.workflow }}</span>
         <span v-if="it.priority">{{ urgencyLabel(it.priority) }}</span>
         <span v-if="it.issue">#{{ it.issue }}</span>
         <span v-if="it.external" class="chip warn" title="Untrusted text: confirm before starting">

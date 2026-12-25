@@ -38,9 +38,9 @@ const mergeOnGithub = computed(() => (props.request?.options.includes("merged") 
     <p class="decision-q">{{ request.question }}</p>
     <pre v-if="latestError" class="error">{{ latestError.content }}</pre>
     <div v-if="context">
-      <div id="dContext" class="section-title">{{ context.title }}</div>
+      <div id="dDecisionContext" class="section-title">{{ context.title }}</div>
       <!-- Long output scrolls in place, so the buttons stay in reach. -->
-      <div class="context" tabindex="0" role="region" aria-labelledby="dContext">{{ context.text }}</div>
+      <div class="context" tabindex="0" role="region" aria-labelledby="dDecisionContext">{{ context.text }}</div>
     </div>
     <slot name="actions" />
     <label for="dComment" class="sr-only">{{ commentPrompt(request.options) }}</label>

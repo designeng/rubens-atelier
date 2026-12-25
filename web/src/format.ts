@@ -33,9 +33,31 @@ export function runUsage(r: RunOut): string | null {
   return parts.length ? parts.join(" · ") : null;
 }
 
-// Workflow state names are the API's; the ones that say nothing to a person are shown in words.
-const STATE_LABELS: Record<string, string> = { awaiting_merge: "PR ready to merge", clarify: "Has questions", reflect: "Wrapping up" };
+// State and action names are the API's; the shipped workflows' ones are shown in words, a custom
+// workflow's own as they are.
+const STATE_LABELS: Record<string, string> = {
+  plan: "Planning",
+  clarify: "Has questions",
+  implement: "Implementing",
+  sync_base: "Updating from base",
+  resolve_conflicts: "Resolving conflicts",
+  review: "In review",
+  publish: "Opening the PR",
+  open_pr: "Opening the PR",
+  ci: "CI checks",
+  merge: "Merging",
+  awaiting_merge: "PR ready to merge",
+  reflect: "Wrapping up",
+  lessons: "Saving lessons",
+  work: "Working",
+  accept: "To accept",
+  needs_human: "Stuck",
+  done: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
 export const stateLabel = (state: string): string => (Object.hasOwn(STATE_LABELS, state) ? STATE_LABELS[state] : state);
+export const verdictLabel = (verdict: string): string => verdict.replace(/_/g, " ");
 
 // p: the item's `progress` from the API (only set while the item is in the working column);
 // paused: the scheduler's queue is paused, so a queued step waits for the operator, not a slot.
@@ -159,7 +181,7 @@ export function rerunReasons(runs: RunOut[], events: EventOut[]): Map<string, st
     if (seen.has(r.state)) {
       const started = Date.parse(r.created_at);
       const entered = events.filter((e) => e.to_state === r.state && Date.parse(e.at) <= started).at(-1);
-      if (entered?.from_state) reasons.set(r.id, [stateLabel(entered.from_state), entered.verdict].filter(Boolean).join(": "));
+      if (entered?.from_state) reasons.set(r.id, [stateLabel(entered.from_state), entered.verdict && verdictLabel(entered.verdict)].filter(Boolean).join(": "));
     }
     seen.add(r.state);
   }
