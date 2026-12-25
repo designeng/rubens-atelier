@@ -14,6 +14,7 @@ import ItemNow from "./item/ItemNow.vue";
 import ItemRuns from "./item/ItemRuns.vue";
 import ItemSettings from "./item/ItemSettings.vue";
 import ItemTerminal from "./item/ItemTerminal.vue";
+import ProcessDiagram from "./ProcessDiagram.vue";
 import SessionView from "./SessionView.vue";
 import Icon from "./ui/Icon.vue";
 import Popover from "./ui/Popover.vue";
@@ -282,6 +283,10 @@ onUnmounted(() => document.removeEventListener("keydown", onKey));
           :pending-comments="pendingComments"
           @toggle-session="toggleSession"
         />
+        <section v-if="it.diagram" class="section">
+          <div class="section-title">Process</div>
+          <ProcessDiagram :key="it.id" :diagram="it.diagram" :employees="b.employees.value" :item="it" />
+        </section>
 
         <section v-if="!editing" class="section">
           <div class="section-title">Description</div>

@@ -5,6 +5,7 @@ import { itemHash, useBoardStore } from "../../composables/useBoard";
 import { changedFields, draftKey, drafts } from "../../drafts";
 import { assignee, dateTime, processText, processValue, WEEKDAYS, whenText } from "../../employees";
 import { useFormErrors } from "../../formErrors";
+import ProcessDiagram from "../ProcessDiagram.vue";
 import Field from "../ui/Field.vue";
 import Icon from "../ui/Icon.vue";
 
@@ -19,6 +20,7 @@ const formOpen = ref(false);
 const { err, fields: wrong, reset, onEdit, show, fail } = useFormErrors({ title: "schTitle", time: "schTime", at: "schAt", budget_usd: "schBudget" });
 
 const employee = ref(""); // slug, or a process (see assignee)
+const process = computed(() => processes.value.find((p) => processValue(p.name) === employee.value));
 const title = ref("");
 const body = ref("");
 const kind = ref<"repeat" | "once" | "mail">("repeat");
@@ -244,6 +246,7 @@ function remove(s: ScheduleOut) {
         </select>
       </Field>
     </div>
+    <ProcessDiagram v-if="process" :key="process.name" class="process" :diagram="process.diagram" :employees="employees" />
     <div class="row when" role="radiogroup" aria-label="When to run">
       <label class="check"><input v-model="kind" type="radio" value="repeat" /> Regularly</label>
       <label class="check"><input v-model="kind" type="radio" value="once" /> Once</label>
@@ -276,6 +279,9 @@ function remove(s: ScheduleOut) {
 </template>
 
 <style scoped>
+.process {
+  margin-bottom: var(--s4);
+}
 .schedules {
   list-style: none;
   margin: 0 0 var(--s4);

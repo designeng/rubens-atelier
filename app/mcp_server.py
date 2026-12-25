@@ -384,6 +384,7 @@ async def get_item(item_id: str, all_artifacts: bool = False) -> dict:
     get_run_log), artifacts (plan, review, CI results, errors) and the open request, if any.
     Only the latest version of each artifact is returned unless `all_artifacts`."""
     item = await _call("GET", f"/items/{item_id}")
+    item.pop("diagram", None)  # for the board's drawing
     if not all_artifacts:
         latest = {a["name"]: a for a in item["artifacts"]}  # ordered by creation, so last wins
         item["artifacts"] = list(latest.values())

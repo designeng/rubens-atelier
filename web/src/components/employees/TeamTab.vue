@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import type { ActionOut, Board, ConversationOut, EmployeeOptions, EmployeeOut, InviteOut, ItemOut, ScheduleOut } from "../../api/types";
+import type { ActionOut, Board, ConversationOut, EmployeeOptions, EmployeeOut, InviteOut, ItemOut, ProcessOut, ScheduleOut } from "../../api/types";
 import { boardHash, itemHash, useBoardStore } from "../../composables/useBoard";
-import { dateTime, mayPropose, nextRun, toolLabel, workload } from "../../employees";
+import { dateTime, mayPropose, nextRun, processText, toolLabel, workload } from "../../employees";
 import { attentionBadge, progressSummary } from "../../format";
 import { toasts } from "../../toasts";
+import ProcessDiagram from "../ProcessDiagram.vue";
 import Icon from "../ui/Icon.vue";
 import EmployeeForm from "./EmployeeForm.vue";
 
@@ -17,18 +18,21 @@ const b = useBoardStore();
 const form = ref<InstanceType<typeof EmployeeForm>>();
 const schedules = ref<ScheduleOut[]>([]);
 const actions = ref<ActionOut[]>([]); // those a person has to approve or check
+const processes = ref<ProcessOut[]>([]);
 const busy = ref(false);
 const invite = ref<{ id: string; data: InviteOut } | null>(null);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 async function load() {
   const slug = b.slug.value;
-  const [plans, pending, unknown] = await Promise.all([
+  const [plans, pending, unknown, several] = await Promise.all([
     b.api.listSchedules(slug),
     b.api.listActions(slug, { status: "pending", limit: 500 }),
     b.api.listActions(slug, { status: "unknown", limit: 500 }),
+    b.api.listProcesses(slug),
   ]);
   schedules.value = plans;
+  processes.value = several;
   actions.value = [...unknown, ...pending];
 }
 // The board polls while the page is visible; the cards follow it.
@@ -226,6 +230,15 @@ async function copy(text: string) {
         </div>
       </li>
     </ul>
+    <section v-if="processes.length" class="processes">
+      <h3>Processes</h3>
+      <p class="small muted">Tasks several employees do in turn.</p>
+      <details v-for="p in processes" :key="p.name">
+        <summary>{{ processText(p, b.employees.value) }}</summary>
+        <p class="small muted">{{ p.description }}</p>
+        <ProcessDiagram :diagram="p.diagram" :employees="b.employees.value" />
+      </details>
+    </section>
   </template>
   <EmployeeForm ref="form" :options="options" />
 </template>
@@ -325,6 +338,17 @@ summary {
 }
 .invite code {
   overflow-wrap: anywhere;
+}
+.processes {
+  max-width: 640px;
+  margin-top: var(--s5);
+  padding: var(--s4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+.processes p {
+  margin: var(--s1) 0 var(--s3);
 }
 /* Cards of one row are equally tall: their buttons line up at the bottom. */
 .foot {

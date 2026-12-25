@@ -43,6 +43,7 @@ const boris = { ...anna, id: "e2", slug: "boris", name: "Boris" };
 const deals = {
   name: "daily_deals", description: "", problem: null,
   steps: [{ state: "a", employee: "anna", task: "" }, { state: "b", employee: "boris", task: "" }],
+  diagram: { nodes: [], edges: [] },
 };
 const broken = { ...deals, name: "weekly", problem: "process 'weekly' can't start: inactive: igor" };
 const project = { slug: "demo", repo: "a/b", auto_merge: false, merge_without_ci: false, scope_check: true, budget_usd: null };

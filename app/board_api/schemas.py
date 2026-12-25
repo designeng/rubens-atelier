@@ -5,6 +5,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
+from ..diagram import DiagramOut
+
 Kind = Literal["epic", "story", "task"]
 # Board columns, derived from the kind of the item's current state.
 Column = Literal["backlog", "working", "needs_human", "done", "failed"]
@@ -273,6 +275,7 @@ class ItemDetail(ItemOut):
     artifacts: list[ArtifactOut]
     events: list[EventOut]
     open_request: RequestOut | None
+    diagram: DiagramOut | None = None  # of the process several employees do; None for other workflows
 
 
 class Answer(BaseModel):
