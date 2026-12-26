@@ -14,6 +14,10 @@ A tool with effect="write" is never run by the agent: its call becomes an action
 approves and the harness runs, once (see app/approvals.py). An employee may propose only the ones
 its permissions name.
 
+What a tool reads is noted down before the agent gets it (see app/provenance.py): a person who approves
+an action sees what its author had read. So a tool that reads returns a Reading, which names its sources.
+One that returns a plain string is taken to repeat the words of outsiders.
+
 A connector may let every employee be set up differently: it declares `settings_model`, the board and
 the API check an employee's settings against it, and the tools get them with the Scope.
 """
@@ -62,6 +66,29 @@ class Effect:
 
 
 @dataclass(frozen=True)
+class Source:
+    """Where something an agent read comes from."""
+
+    title: str  # for the person who approves, one line: who wrote it and about what, or what was searched for
+    # May it hold the words of people outside the team (a letter, a CRM record)? When in doubt, yes.
+    outside: bool = True
+    ref: str = ""  # the thing itself, as the outside system names it: "Opportunity/65f0"
+    owner: str = ""  # whose data it is, an address or a company; "" = nobody's in particular, or several
+
+
+class Reading(str):
+    """What a tool that reads returns: the text for the agent, and its sources. No sources: it
+    repeats nothing ("Nothing found.")."""
+
+    sources: tuple[Source, ...]
+
+    def __new__(cls, text: str, *sources: Source) -> "Reading":
+        self = super().__new__(cls, text)
+        self.sources = sources
+        return self
+
+
+@dataclass(frozen=True)
 class Original:
     """What an action answers, for the person who approves it. Somebody else's words: shown as plain
     text, not part of what is approved."""
@@ -76,7 +103,8 @@ class Tool:
     description: str  # for the agent: what it does and when to use it
     input_schema: dict[str, Any]  # JSON schema of the arguments, an object
     # The result is shown to the agent; of a tool that writes, to the person who approved it as well.
-    # Such a tool should return an Effect, so that the receipt says what exactly was changed.
+    # A tool that reads should return a Reading, one that writes an Effect, so that the receipt says
+    # what exactly was changed.
     run: Callable[[Scope, dict[str, Any]], Awaitable[str | Effect]]
     effect: Literal["read", "write"]  # write: changes anything outside the harness
     # For tools that write, both optional and changing nothing themselves:

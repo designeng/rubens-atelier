@@ -81,7 +81,8 @@ async def call(ref: EmployeeRef, name: str, args: dict) -> str:
         handler = toolbox._withdrawal(ref.project, ref.slug, ref.origin).handler
     else:
         spec = next(t for t in toolbox.plugins[connector].tools if t.name == tool)
-        handler = toolbox._proposal(connector, spec, scope, ref.origin).handler
+        wrap = toolbox._wrap if spec.effect == "read" else toolbox._proposal
+        handler = wrap(connector, spec, scope, ref.origin).handler
     return (await handler(args))["content"][0]["text"]
 
 
@@ -229,11 +230,10 @@ async def test_a_tool_that_is_not_permitted_is_neither_offered_nor_recorded(db, 
     await office.factory.engine.start(office.item_id)
     await office.factory.drain()
     ref = office.agent.specs[0].employee
-    assert (ref.actions, ref.origin) == ([], None)
+    assert ref.actions == []
     assert toolbox.servers(ref)[1] == ["mcp__mail__find"]
     assert "Your tools only read" in office.agent.specs[0].prompt
     # Even if it were offered, by a run that began before the permission was taken away:
-    ref.origin = ActionOrigin(item_id=office.item_id, step=1)
     assert "not allowed" in await call(ref, "mail.send", LETTER)
     assert await office.actions() == []
 

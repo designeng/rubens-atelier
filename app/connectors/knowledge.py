@@ -12,7 +12,7 @@ from typing import Any
 from pydantic import DirectoryPath
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Connector, Scope, Tool, ToolError
+from . import Connector, Reading, Scope, Source, Tool, ToolError
 
 SUFFIXES = {".md", ".txt"}
 MAX_HITS = 10
@@ -63,7 +63,10 @@ class Knowledge(Connector):
 
     async def search(self, scope: Scope, args: dict[str, Any]) -> str:
         words = set(re.findall(r"\w+", str(args.get("query") or "").lower()))
-        return await asyncio.to_thread(self._search, scope, words)
+        found = await asyncio.to_thread(self._search, scope, words)
+        if found is None:
+            return Reading("Nothing found. Try other words, or an empty query to list all documents.")
+        return Reading(found, Source(f"search: {args.get('query') or '*'}", outside=False))
 
     async def read(self, scope: Scope, args: dict[str, Any]) -> str:
         path, offset = str(args.get("path") or ""), args.get("offset") or 0
@@ -77,7 +80,7 @@ class Knowledge(Connector):
         part = text[offset : offset + PAGE]
         if offset + PAGE < len(text):
             part += f"\n\n[{len(text) - offset - PAGE} more characters: read on with offset={offset + PAGE}]"
-        return part or "(nothing here)"
+        return Reading(part or "(nothing here)", Source(path, outside=False, ref=path))
 
     def _documents(self, scope: Scope) -> dict[str, Path]:
         base = self.root / scope.project
@@ -87,7 +90,7 @@ class Knowledge(Connector):
             if f.suffix.lower() in SUFFIXES and f.is_file() and f.resolve().is_relative_to(base)
         }
 
-    def _search(self, scope: Scope, words: set[str]) -> str:
+    def _search(self, scope: Scope, words: set[str]) -> str | None:
         documents = self._documents(scope)
         if not documents:
             return "This project has no documents."
@@ -103,7 +106,7 @@ class Knowledge(Connector):
                 line = max(text.splitlines() or [""], key=lambda ln: sum(w in ln.lower() for w in words))
                 hits.append((-found, path, line.strip()[:SNIPPET]))
         if not hits:
-            return "Nothing found. Try other words, or an empty query to list all documents."
+            return None
         return "\n".join(f"{path}: {line}" for _, path, line in sorted(hits)[:MAX_HITS])
 
 

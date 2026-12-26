@@ -25,6 +25,7 @@ from .db import (
     Database,
     Employee,
     EmployeeAction,
+    EmployeeRead,
     HumanRequest,
     ItemEvent,
     Note,
@@ -274,7 +275,7 @@ class Engine:
                 raise EngineError("item changed while being deleted, try again")
             run_ids = select(Run.id).where(Run.item_id == item_id)
             await s.execute(delete(TaskTranscript).where(TaskTranscript.run_id.in_(run_ids)))
-            for model in (Artifact, HumanRequest, ItemEvent, Run):
+            for model in (Artifact, EmployeeRead, HumanRequest, ItemEvent, Run):
                 await s.execute(delete(model).where(model.item_id == item_id))
             await s.execute(update(WorkItem).where(WorkItem.parent_id == item_id).values(parent_id=None))
             await s.execute(  # the journal stays

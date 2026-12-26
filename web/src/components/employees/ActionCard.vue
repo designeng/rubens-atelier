@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import type { ActionOut, OriginalOut } from "../../api/types";
 import { useBoardStore } from "../../composables/useBoard";
-import { ACTION_LABEL, dateTime, fieldLabel, needsDecision, toolLabel } from "../../employees";
+import { ACTION_LABEL, dateTime, fieldLabel, needsDecision, sourceGroups, toolLabel } from "../../employees";
 import Icon from "../ui/Icon.vue";
 
 // One action: everything it will do, what it answers, and the decision. `ids` keeps element ids apart
@@ -69,6 +69,21 @@ function decidedText(a: ActionOut): string {
         <dd>{{ v }}</dd>
       </template>
     </dl>
+    <details v-if="action.sources?.length" class="sources" :open="action.status === 'pending'">
+      <summary>Read before proposing this ({{ action.sources.length }})</summary>
+      <template v-for="group in sourceGroups(action)" :key="group.label">
+        <p class="muted small">{{ group.label }}</p>
+        <ul>
+          <li v-for="(s, i) in group.sources" :key="i">
+            {{ s.title }}
+            <span class="muted small">
+              {{ s.tool }}<template v-if="s.owner && !s.title.includes(s.owner)"> · {{ s.owner }}</template
+              ><template v-if="s.employee !== action.employee"> · read by {{ s.employee }}</template>
+            </span>
+          </li>
+        </ul>
+      </template>
+    </details>
     <p v-if="action.status === 'unknown'" class="note">
       Nobody knows whether this was done: the connection broke or the process died. Look in {{ action.connector }} and record
       what you find. Nothing is repeated.
@@ -134,6 +149,22 @@ function decidedText(a: ActionOut): string {
 .args dd {
   margin: 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sources {
+  max-height: min(280px, 40vh);
+  overflow: auto;
+  font-size: var(--fs-md);
+}
+.sources summary {
+  cursor: pointer;
+}
+.sources p {
+  margin: var(--s2) 0 0;
+}
+.sources ul {
+  margin: 0;
+  padding-left: var(--s4);
   overflow-wrap: anywhere;
 }
 .original {

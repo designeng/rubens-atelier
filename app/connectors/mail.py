@@ -38,7 +38,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Connector, Effect, Original, Scope, Tool, ToolError
+from . import Connector, Effect, Original, Reading, Scope, Source, Tool, ToolError
 
 SOCKET_TIMEOUT = 8  # seconds; a call takes a few round trips and has 30 seconds in all
 MARK_SECONDS = 4
@@ -223,7 +223,12 @@ class Mail(Connector):
         part = text[offset : offset + PAGE]
         if offset + PAGE < len(text):
             part += f"\n\n[{len(text) - offset - PAGE} more characters: read on with offset={offset + PAGE}]"
-        return "\n".join([*head, "", part or "(no text)"])
+        senders = [a.addr_spec.lower() for header in letter.get_all("From", []) for a in header.addresses]
+        source = Source(
+            f"{letter['From'] or '-'}: {letter['Subject'] or '-'}", ref=args["id"],
+            owner=senders[0] if len(senders) == 1 else "",
+        )
+        return Reading("\n".join([*head, "", part or "(no text)"]), source)
 
     async def original(self, scope: Scope, args: dict[str, Any]) -> Original:
         """The letter a reply answers, as the mailbox has it now and the employee's rules let it be seen."""
@@ -375,11 +380,11 @@ class Mail(Connector):
                 if len(lines) == MAX_HITS:
                     break
         if not lines:
-            return "Nothing found."
+            return Reading("Nothing found.")
         if (left := len(uids) - looked) > 0:
             # Under rules it isn't known how many of the rest the employee may see.
             lines.append("[older ones left out]" if narrowed else f"[{left} older ones left out]")
-        return "\n".join(lines)
+        return Reading("\n".join(lines), Source(f"search: {query or '*'}"))
 
     def _letter(self, ref: str, rules: MailRules, headers_only: bool = False) -> EmailMessage:
         section = f"HEADER.FIELDS ({HEADERS})" if headers_only else ""

@@ -331,6 +331,8 @@ class EmployeeAction(Base):
     tool: Mapped[str] = mapped_column(String(40))
     args: Mapped[dict[str, Any]]
     digest: Mapped[str] = mapped_column(String(64))  # of connector, tool and args: what a person approves
+    # What had been read in its task or chat by then (provenance.before). None: proposed before that was noted.
+    sources: Mapped[list[dict[str, Any]] | None]
     # The same call in a step that runs again finds this row instead of adding one. None = withdrawn.
     dedup_key: Mapped[str | None] = mapped_column(String(64), unique=True)
     # pending → approved → executing → done | failed | unknown; pending → rejected | expired | withdrawn
@@ -347,6 +349,26 @@ class EmployeeAction(Base):
     # A person who found out what became of an `unknown` one.
     resolved_by: Mapped[str | None] = mapped_column(String(200))
     resolved_at: Mapped[datetime | None]
+
+
+class EmployeeRead(Base):
+    """Something an employee's agent read through a connector (see provenance.py): where it came from,
+    not what it said. Goes with its task."""
+
+    __tablename__ = "employee_reads"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id"))
+    item_id: Mapped[str | None] = mapped_column(ForeignKey("work_items.id"), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"), index=True)
+    step: Mapped[int]  # as EmployeeAction.step
+    connector: Mapped[str] = mapped_column(String(40))
+    tool: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(Text)  # these four: connectors.Source
+    outside: Mapped[bool]
+    ref: Mapped[str] = mapped_column(Text, default="")
+    owner: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class EffectReceipt(Base):

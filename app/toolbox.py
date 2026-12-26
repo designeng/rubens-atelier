@@ -1,7 +1,8 @@
 """An employee's connectors as MCP servers for its agent. They live in the worker's process (the
 SDK carries the calls over its pipe to Claude Code), so credentials never reach the agent.
 
-The agent's call runs a tool only if the tool reads. A call of one that changes something becomes an
+The agent's call runs a tool only if the tool reads, and what it read is noted down (see provenance.py).
+A call of one that changes something becomes an
 action for a person to approve (see approvals.py); `execute` runs it afterwards."""
 
 import asyncio
@@ -12,7 +13,7 @@ from typing import Any
 
 from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool, create_sdk_mcp_server
 
-from . import approvals
+from . import approvals, provenance
 from .approvals import TOOL_TIMEOUT_SECONDS
 from .config import settings
 from .connectors import RESERVED, Connector, Effect, Scope, Tool, ToolError, load
@@ -53,12 +54,10 @@ def actions_of(employee: Employee) -> list[str]:
 
 
 def reference(project: str, employee: Employee, origin: ActionOrigin) -> EmployeeRef:
-    ref = EmployeeRef(
-        project=project, slug=employee.slug, connectors=employee.connectors, settings=employee.settings
+    return EmployeeRef(
+        project=project, slug=employee.slug, connectors=employee.connectors, settings=employee.settings,
+        actions=actions_of(employee), origin=origin,
     )
-    if actions := actions_of(employee):
-        ref.actions, ref.origin = actions, origin
-    return ref
 
 
 def servers(employee: EmployeeRef) -> tuple[dict[str, McpSdkServerConfig], list[str]]:
@@ -70,7 +69,7 @@ def servers(employee: EmployeeRef) -> tuple[dict[str, McpSdkServerConfig], list[
         scope = Scope(employee.project, employee.slug, settings=employee.settings.get(name, {}))
         for tool in plugins[name].tools:
             if tool.effect == "read":
-                offered.setdefault(name, []).append(_wrap(name, tool, scope))
+                offered.setdefault(name, []).append(_wrap(name, tool, scope, employee.origin))
             elif employee.origin and f"{name}.{tool.name}" in employee.actions:
                 offered.setdefault(name, []).append(_proposal(name, tool, scope, employee.origin))
                 offered.setdefault(RESERVED, [_withdrawal(employee.project, employee.slug, employee.origin)])
@@ -78,7 +77,7 @@ def servers(employee: EmployeeRef) -> tuple[dict[str, McpSdkServerConfig], list[
     return configs, [f"mcp__{name}__{tool.name}" for name, tools in offered.items() for tool in tools]
 
 
-def _wrap(connector: str, tool: Tool, scope: Scope) -> SdkMcpTool:
+def _wrap(connector: str, tool: Tool, scope: Scope, origin: ActionOrigin | None = None) -> SdkMcpTool:
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
         try:
             async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):
@@ -89,6 +88,17 @@ def _wrap(connector: str, tool: Tool, scope: Scope) -> SdkMcpTool:
             # Only the type: the text may hold a URL with a token in it.
             log.warning("connector %s: %s failed for %s: %s", connector, tool.name, scope, type(e).__name__)
             return _result(f"{tool.name} failed: {type(e).__name__}", error=True)
+        if origin and (sources := provenance.sources_of(text, args)):
+            # First the note, then the text: an action must not rest on something its card doesn't name.
+            db = Database(settings.database_url)
+            try:
+                async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):
+                    await provenance.note(db, scope.project, scope.employee, origin, connector, tool.name, sources)
+            except Exception:
+                log.exception("%s.%s: what was read could not be noted down", connector, tool.name)
+                return _result(f"{tool.name} failed: the journal of what you read is not available", error=True)
+            finally:
+                await db.dispose()
         return _result(_cut(str(text)))
 
     return SdkMcpTool(tool.name, tool.description, tool.input_schema, handler)

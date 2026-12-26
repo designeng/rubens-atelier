@@ -24,7 +24,7 @@ from ..config import settings
 from ..db import Artifact, Database, Project, WorkItem
 from ..scheduler import Scheduler
 from ..workflow import load_workflows
-from . import Connector, Effect, Scope, Tool, ToolError
+from . import Connector, Effect, Reading, Scope, Source, Tool, ToolError
 
 MAX_BODY = 8_000
 MAX_PLAN = 8_000
@@ -115,7 +115,7 @@ class Board(Connector):
         async with _session() as s:
             tasks = await self._unfinished(s, scope)
         if not tasks:
-            return "There are no unfinished tasks."
+            return Reading("There are no unfinished tasks.")
         titles = {t.id: t.title for t in tasks}
         overlaps = plans.overlaps([t for t in tasks if t.planned_files])
         lines = []
@@ -128,7 +128,7 @@ class Board(Connector):
                 lines.append(f"  files: {', '.join(files[:MAX_FILES])}{more}")
             for other in overlaps.get(t.id, []):
                 lines.append(f"  shares files with {other['id']}: {', '.join(other['files'][:MAX_FILES])}")
-        return "\n".join(lines)
+        return Reading("\n".join(lines), Source("unfinished tasks", outside=any(map(_outsiders, tasks))))
 
     async def read_task(self, scope: Scope, args: dict[str, Any]) -> str:
         async with _session() as s:
@@ -140,7 +140,8 @@ class Board(Connector):
                 .limit(1)
             )
         text = f"{task.title}\n\n{task.body[:MAX_BODY] or '(no description)'}"
-        return f"{text}\n\n--- Plan ---\n{plan[:MAX_PLAN]}" if plan else text
+        source = Source(task.title, outside=_outsiders(task), ref=task.id)
+        return Reading(f"{text}\n\n--- Plan ---\n{plan[:MAX_PLAN]}" if plan else text, source)
 
     # Priority
 
@@ -287,6 +288,11 @@ class Board(Connector):
         if self._finished(task):
             raise ToolError(f"{task.title!r} is finished")
         return task
+
+
+def _outsiders(task: WorkItem) -> bool:
+    """Whether its text may be an outsider's. Starting the task was confirmed, perhaps; the text is still theirs."""
+    return bool((task.source or {}).get("external"))
 
 
 @asynccontextmanager

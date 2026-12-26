@@ -13,7 +13,7 @@ from app.db import Employee, HumanRequest, Note, Project, WorkItem
 from app.engine import EngineError
 from app.execution import item_workspace
 from app.memory import render
-from app.models import EmployeeRef, TaskCreate
+from app.models import ActionOrigin, EmployeeRef, TaskCreate
 from app.runner import AgentOutcome, build_options
 from app.workflow import Workflow
 from tests.test_engine import Factory
@@ -182,7 +182,8 @@ async def test_task_goes_through_a_question_to_an_accepted_result(db, store, kno
     await factory.engine.start(item_id)
     await factory.drain()
     spec = clerk.specs[0]
-    assert spec.employee == EmployeeRef(project="office", slug="anna", connectors=["knowledge"])
+    origin = ActionOrigin(item_id=item_id, step=1)
+    assert spec.employee == EmployeeRef(project="office", slug="anna", connectors=["knowledge"], origin=origin)
     assert spec.model == "claude-haiku-5-5" and spec.verify_command is None
     for text in ("You are Anna", "Customer support.", "Sign as Anna.", "How much is it?"):
         assert text in spec.prompt

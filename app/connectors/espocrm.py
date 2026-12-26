@@ -15,7 +15,7 @@ import httpx
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import Connector, Effect, Scope, Tool, ToolError
+from . import Connector, Effect, Reading, Scope, Source, Tool, ToolError
 
 TIMEOUT = 8  # seconds per request; a call makes up to two and has 30 seconds in all
 MAX_HITS = 20
@@ -129,9 +129,9 @@ class EspoCrm(Connector):
             facts = [_line(record[f]) for f in FIELDS[kind][:IN_LINE] if record.get(f) not in (None, "")]
             lines.append(" | ".join([str(record["id"]), _line(record.get("name")), *facts]))
         if not lines:
-            return "Nothing found."
+            return Reading("Nothing found.")
         more = f"\n[{found['total'] - len(lines)} more left out]" if found.get("total", 0) > len(lines) else ""
-        return "\n".join(lines) + more
+        return Reading("\n".join(lines) + more, Source(f"search, {kind}: {query or '*'}"))
 
     async def read(self, scope: Scope, args: dict[str, Any]) -> str:
         self._allow(scope)
@@ -147,7 +147,10 @@ class EspoCrm(Connector):
             f"[{n.get('createdAt')} UTC, {_line(n.get('createdByName'))}] {str(n['post'])[:MAX_TEXT]}"
             for n in stream.get("list", []) if n.get("post")
         ]
-        return "\n".join([*lines, "", "Latest notes:" if notes else "No notes.", *notes])
+        name = _line(record["name"])
+        company = name if kind == "account" else _line(record.get("accountName") or "")
+        source = Source(f"{kind}: {name}", ref=path, owner=company or (name if kind in ("contact", "lead") else ""))
+        return Reading("\n".join([*lines, "", "Latest notes:" if notes else "No notes.", *notes]), source)
 
     # Changing a deal
 
