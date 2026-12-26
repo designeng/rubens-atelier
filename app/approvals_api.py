@@ -42,6 +42,17 @@ class ReceiptOut(BaseModel):
     observed_at: datetime
 
 
+class SourceOut(BaseModel):
+    """Something that had been read, in the same task or chat, before the action was proposed."""
+
+    employee: str = Field(description="Who read it: in a process, perhaps a colleague in an earlier step")
+    tool: str
+    title: str = Field(description="One line, hidden characters spelled out. An outsider may have worded it")
+    outside: bool = Field(description="It may repeat the words of people outside the team")
+    ref: str
+    owner: str = Field(description="Whose data it is, if that is known and it is one party's")
+
+
 class ActionOut(BaseModel):
     id: str
     employee: str
@@ -64,6 +75,9 @@ class ActionOut(BaseModel):
     resolved_by: str | None
     resolved_at: datetime | None
     receipts: list[ReceiptOut]
+    sources: list[SourceOut] | None = Field(
+        description="What the employee could have based it on; not proof that it did. null: not known"
+    )
     has_original: bool = Field(description="There is something it answers to read: GET /actions/{id}/original")
 
 
@@ -200,7 +214,7 @@ def _by(name: str) -> str:
 
 
 def _out(action: EmployeeAction, employee: str, receipts: list[EffectReceipt]) -> ActionOut:
-    built = ("employee", "shown", "receipts", "has_original")
+    built = ("employee", "shown", "receipts", "sources", "has_original")
     fields = {f: getattr(action, f) for f in ActionOut.model_fields if f not in built}
     proofs = [ReceiptOut.model_validate(r, from_attributes=True) for r in receipts]
     tool = _tool(action)
@@ -208,6 +222,10 @@ def _out(action: EmployeeAction, employee: str, receipts: list[EffectReceipt]) -
         employee=employee,
         shown=approvals.shown(action.args),
         receipts=proofs,
+        sources=None if action.sources is None else [
+            SourceOut(**{k: approvals.visible(v) if isinstance(v, str) else v for k, v in source.items()})
+            for source in action.sources
+        ],
         has_original=bool(tool and tool.original),
         **fields,
     )

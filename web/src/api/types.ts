@@ -463,6 +463,15 @@ export interface ReceiptOut {
   observed_at: string;
 }
 
+export interface SourceOut {
+  employee: string;
+  tool: string; // "<connector>.<tool>"
+  title: string;
+  outside: boolean; // may repeat the words of people outside the team
+  ref: string;
+  owner: string;
+}
+
 export interface ActionOut {
   has_original?: boolean;
   id: string;
@@ -483,6 +492,7 @@ export interface ActionOut {
   result: string | null;
   resolved_by: string | null;
   receipts: ReceiptOut[];
+  sources: SourceOut[] | null; // what had been read before it was proposed; null: not known
 }
 
 export interface InviteOut {

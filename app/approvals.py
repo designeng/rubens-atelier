@@ -20,6 +20,9 @@ neither exists without the other. The outside system can't take part in that tra
 answer and our commit the action is `executing`; if we die there, `sweep` and the tool's `verify` find
 the effect by the action's id. Receipts are only ever added, the database refuses to change them.
 
+An action carries a list of what had been read before it was proposed (`sources`, see provenance.py). It
+helps the person decide; it isn't part of what is approved, and refuses nothing.
+
 News of an action goes where it was proposed, in the transaction that changes it: to a task as the
 artifact `action:<short id>` (so the board and the agent's next prompt show it), to a chat as a
 message. Whoever changes an action locks its task or conversation first, as the engine and the chat
@@ -38,6 +41,7 @@ from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from . import provenance
 from .config import settings
 from .connectors import Effect
 from .db import (
@@ -79,12 +83,16 @@ RECHECK = timedelta(minutes=2)  # an unknown outcome is looked up for this long,
 LOST = timedelta(seconds=15)  # approved for longer: whoever was to run it is gone
 MIN_DIGEST = 16  # characters of the digest that an approval has to name
 WRAP = 500  # characters of a value per line of a card
+CHAT_SOURCES = 10  # sources of each kind named in a chat, the latest; the board has all of them
 CHAT_RESULT = 1_500  # characters of a result shown in a chat; the journal has all of it
 
 TEXTS = {
     "en": {
         "card": "Waiting for your approval: {name} #{short}",
         "until": "Not done yet. You can decide until {until} UTC.",
+        "outside": "Read before this, may repeat outsiders' words:",
+        "inside": "Read before this, the team's own:",
+        "more": "and {count} more, see the board",
         "yes": "Do it", "no": "Reject", "was_done": "It was done", "was_not": "It was not done",
         DONE: "Done: {name} #{short}",
         FAILED: "Not done: {name} #{short}",
@@ -99,6 +107,9 @@ TEXTS = {
     "ru": {
         "card": "Ждёт вашего подтверждения: {name} #{short}",
         "until": "Пока не выполнено. Решить можно до {until} UTC.",
+        "outside": "Прочитано перед этим, там могут быть слова посторонних:",
+        "inside": "Прочитано перед этим, из материалов команды:",
+        "more": "и ещё {count}, все на доске",
         "yes": "Выполнить", "no": "Отклонить", "was_done": "Было выполнено", "was_not": "Не было выполнено",
         DONE: "Выполнено: {name} #{short}",
         FAILED: "Не выполнено: {name} #{short}",
@@ -196,6 +207,7 @@ async def propose(
             project_id=who.project_id, employee_id=who.id, item_id=origin.item_id,
             conversation_id=origin.conversation_id, step=origin.step, connector=connector, tool=tool, args=args,
             digest=digest, dedup_key=dedup_key, status=PENDING, created_at=now,
+            sources=await provenance.before(s, origin),
             expires_at=now + timedelta(hours=settings.action_ttl_hours),
         )
         s.add(action)
@@ -523,8 +535,21 @@ def card(action: EmployeeAction, language: str) -> list[str]:
         "",
         *describe(action.args),
         "",
+        *_sources(action, language),
         say(language, "until", until=_until(action)),
     ]
+
+
+def _sources(action: EmployeeAction, language: str) -> list[str]:
+    lines = []
+    for key, outside in (("outside", True), ("inside", False)):
+        if found := [s for s in action.sources or [] if s["outside"] == outside]:
+            lines.append(say(language, key))
+            if (left := len(found) - CHAT_SOURCES) > 0:
+                lines.append(f"• {say(language, 'more', count=str(left))}")
+            lines += [f"• {s['tool']}: {visible(s['title'])}" for s in found[-CHAT_SOURCES:]]
+            lines.append("")
+    return lines
 
 
 def outcome(action: EmployeeAction, language: str) -> str:

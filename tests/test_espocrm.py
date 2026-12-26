@@ -166,3 +166,11 @@ async def test_a_wrong_key_is_for_a_person_to_fix(crm):
 def test_incomplete_settings_stop_the_services():
     with pytest.raises(ValidationError):
         EspoSettings(url="http://crm.test", project="office", _env_file=None)
+
+
+async def test_a_record_is_its_companys(espo):
+    (source,) = (await espo.read(OFFICE, {"type": "deal", "id": "d1"})).sources
+    assert (source.title, source.ref, source.outside) == ("deal: Acme: подписка", "Opportunity/d1", True)
+    (source,) = (await espo.search(OFFICE, {"type": "deal", "query": "Acme"})).sources
+    assert source.title == "search, deal: Acme"
+    assert (await espo.search(OFFICE, {"type": "deal", "query": "Nobody"})).sources == ()

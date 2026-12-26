@@ -1,4 +1,4 @@
-import type { ActionOut, ActionStatus, Board, EmployeeOut, ItemOut, ProcessOut, ReceiptOut, ScheduleOut } from "./api/types";
+import type { ActionOut, ActionStatus, Board, EmployeeOut, ItemOut, ProcessOut, ReceiptOut, ScheduleOut, SourceOut } from "./api/types";
 import { isRunning } from "./format";
 
 // What the Employees screen shows, worked out apart from its components.
@@ -39,6 +39,13 @@ const TOOLS: Record<string, { label: string; help: string; fields: Record<string
 type ToolRef = Pick<ActionOut, "connector" | "tool">;
 
 export const toolLabel = (a: ToolRef): string => TOOLS[`${a.connector}.${a.tool}`]?.label ?? `${a.connector}.${a.tool}`;
+
+// What an action could be based on, outsiders' words first.
+export const sourceGroups = (a: Pick<ActionOut, "sources">): { label: string; sources: SourceOut[] }[] =>
+  [
+    { label: "May repeat outsiders' words", sources: (a.sources ?? []).filter((s) => s.outside) },
+    { label: "The team's own", sources: (a.sources ?? []).filter((s) => !s.outside) },
+  ].filter((g) => g.sources.length);
 
 export const toolHelp = (a: ToolRef): string | undefined => TOOLS[`${a.connector}.${a.tool}`]?.help;
 

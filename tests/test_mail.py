@@ -582,3 +582,13 @@ def test_the_password_stays_out_of_errors_and_agents(mail):
 def test_folder_names_are_spelled_as_imap_does():
     assert _utf7("INBOX") == "INBOX" and _utf7("A&B") == "A&-B"
     assert _utf7("Отправленные") == "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"
+
+
+async def test_a_letter_is_an_outsiders_and_its_senders(mail, server):
+    (source,) = (await mail.read(OFFICE, {"id": "7-1"})).sources
+    assert (source.outside, source.ref, source.owner) == (True, "7-1", "bob@example.com")
+    assert "bob@example.com" in source.title and source.title.endswith(": Цена")
+    (source,) = (await mail.search(OFFICE, {"query": "цена"})).sources
+    assert (source.title, source.outside, source.owner) == ("search: цена", True, "")
+    server.letters.clear()
+    assert (await mail.search(OFFICE, {"query": ""})).sources == ()

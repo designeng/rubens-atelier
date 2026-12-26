@@ -54,6 +54,8 @@ class ActionOrigin(BaseModel):
     item_id: str | None = None
     conversation_id: str | None = None
     step: int  # the item's version, or the id of the first message the turn answers
+    # In a chat: when the topic began (/new). What was read before is no longer known to the agent.
+    since: datetime | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "ActionOrigin":
@@ -72,7 +74,7 @@ class EmployeeRef(BaseModel):
     settings: dict[str, dict[str, Any]] = {}  # by connector
     # Tools that change things it may propose to use, "<connector>.<tool>". Needs `origin`.
     actions: list[str] = []
-    origin: ActionOrigin | None = None
+    origin: ActionOrigin | None = None  # also where what it reads is noted down (provenance.py)
 
 
 class TaskCreate(BaseModel):

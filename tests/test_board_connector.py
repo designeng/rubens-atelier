@@ -188,3 +188,15 @@ async def test_refuses_a_task_for_a_project_without_a_repository(db):
         await s.commit()
     with pytest.raises(ToolError, match="no repository"):
         await create().check_task(OFFICE, TASK)
+
+
+async def test_a_task_from_outside_is_marked_even_once_confirmed(db):
+    board = create()
+    assert [s.outside for s in (await board.list_tasks(OFFICE, {})).sources] == [False]
+    async with db.session() as s:
+        (await s.get_one(WorkItem, "c")).source = {"external": True, "external_confirmed": True}
+        await s.commit()
+    (source,) = (await board.read_task(OFFICE, {"task": "c"})).sources
+    assert (source.title, source.outside, source.ref) == ("Docs", True, "c")
+    assert [s.outside for s in (await board.read_task(OFFICE, {"task": "b"})).sources] == [False]
+    assert [s.outside for s in (await board.list_tasks(OFFICE, {})).sources] == [True]

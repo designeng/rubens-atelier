@@ -400,7 +400,9 @@ class ChatService:
         small = not limit or (conversation.context_tokens or 0) <= limit
         session = resumable(conversation.session_id, model) if small else None
         cap = min(v for v in (settings.chat_max_budget_usd, left, allowance) if v is not None)
-        origin = ActionOrigin(conversation_id=conversation.id, step=messages[0].id)
+        origin = ActionOrigin(
+            conversation_id=conversation.id, step=messages[0].id, since=conversation.topic_from
+        )
         cost = 0.0
         template = (settings.prompts_dir / "chat.md").read_text()
         brief = employees.Brief(self.store.r, template, employee, project.slug)
